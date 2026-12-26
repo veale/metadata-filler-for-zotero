@@ -148,8 +148,8 @@ MF.Engine = {
         }
         // No identifier worked. Try the page the PDF came from, if it's a page
         for (let { url } of result.sources.slice(0, 4)) {
-            let page = MF.Source.clean(url);
-            if (!page || /\.pdf\b|\/e?pdf\b|10\.\d{4,9}\//i.test(page)) continue;
+            let page = MF.Source.page(url);
+            if (!page) continue;
             let json = await MF.Lookup.byPage(page, signal);
             let match = json?.title && this._confirm(json, ctx, { printed: true });
             if (match) return { json, kind: "page", id: page, loose: false, label: `The page it came from (${new URL(page).hostname}), matched to ${match}` };
@@ -416,6 +416,11 @@ MF.Engine = {
             let address = MF.Source.clean(url);
             if (!address || !resolve("url")) continue;
             this._propose(result, { field: "url", now: "", value: address, status: "file", note: "From " + via });
+            // The day it was saved from there is the access date a citation needs
+            let day = result.item?.getField("url") === url && String(result.item.getField("accessDate") || "").match(/^\d{4}-\d\d-\d\d/);
+            if (day && resolve("accessDate") && result.proposals.some(p => p.field === "url" && p.value === address)) {
+                this._propose(result, { field: "accessDate", now: "", value: day[0], status: "file", note: "The day Zotero saved it" });
+            }
             break;
         }
         let doi = result.doc?.embedded.doi;

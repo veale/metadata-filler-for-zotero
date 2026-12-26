@@ -31,10 +31,12 @@ async function startup({ id, version, rootURI }) {
     for (let window of Zotero.getMainWindows()) onMainWindowLoad({ window });
     registerMenus(id);
     await Zotero.uiReadyPromise;
-    await MF.Prefs.migrate();
+    MF?.Source.keepRecords();
+    await MF?.Prefs.migrate();
 }
 
 function shutdown() {
+    MF?.Source?.stopKeepingRecords();
     for (let { window, tabID } of MF?.tabs || []) {
         try { window.Zotero_Tabs.close(tabID); } catch (e) {}
     }

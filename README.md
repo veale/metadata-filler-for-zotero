@@ -28,7 +28,7 @@ The list is made on your computer, without a model or the network. It looks for 
 
 Language models invent plausible details, so an answer is never used just because a model gave it.
 
-1. **Registries first.** A DOI, arXiv ID or ISBN from the item or PDF is looked up as **Add by Identifier** does. The address a PDF was downloaded from is used too, when the PDF or Zotero's attachment records one. If none of these work, the title is searched in Crossref. A record is used only if its title, and normally an author, match the PDF or item.
+1. **Registries first.** A DOI, arXiv ID or ISBN from the item or PDF is looked up as **Add by Identifier** does. The address a PDF was downloaded from is used too, when the PDF, Zotero's attachment or macOS records one. If none of these work, the title is searched in Crossref. A record is used only if its title, and normally an author, match the PDF or item.
 2. **A model fills the gaps.** It is asked to copy what is printed, using a fixed form. Small models get simpler questions, a few fields at a time.
 3. **Every answer is looked for in the PDF.** Names, numbers and titles that aren't printed there are rejected. A date is cut back to the part that is printed.
 
@@ -38,7 +38,7 @@ Models are never asked for URLs, DOIs, ISBNs or ISSNs. Those come only from the 
 |---|---|---|
 | Verified | From a registry record matched to this PDF or item | Yes, if the field is empty or clearly wrong |
 | On page *n* | A model's answer, found in the PDF | Yes, if the field is empty or clearly wrong |
-| From the file | The address or DOI recorded in the PDF, or by Zotero when it was saved | Yes, for new items |
+| From the file | The address or DOI recorded in the PDF, or by Zotero or macOS when it was saved | Yes, for new items |
 | Tidy-up | Follows from the item's own data | Yes |
 | Please check | Plausible, but not certain | Never |
 
@@ -61,6 +61,7 @@ On a Mac with macOS 26, scanned PDFs are read on-device with Apple's text recogn
 - Addresses that look private or temporary, such as webmail, cloud drives, library proxies and links with access tokens, are never opened or saved.
 - A cloud model receives text from the PDF's first few pages. Page images are sent only for scans with no readable text, unless you change that in Settings.
 - With OpenRouter, the default is to use only hosts that don't keep or train on what you send.
+- On a Mac, the plugin keeps macOS's record of where a PDF was downloaded from when you add the file to Zotero. The record stays on your Mac and isn't synced.
 - API keys are encrypted with your computer's key store. Keys saved by version 1 are moved there and the plain-text copies are removed.
 
 ## Build

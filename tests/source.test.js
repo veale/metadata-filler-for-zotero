@@ -45,3 +45,36 @@ test("a new item gets the file's address, unless its DOI led to another work", (
     assert.deepEqual(plain(run([{ url: "http://localhost/a.pdf" }, { url: "https://example.org/a.pdf", via: "x" }])), [["url", "https://example.org/a.pdf", "file", true]]);
     assert.deepEqual(plain(run([{ url: "https://doi.org/10.1000/abc123" }], ["10.1000/abc123"])), []);
 });
+
+test("the Mac's download record survives an import, and the wrapper comes off cleanly", async () => {
+    const { MF, Zotero } = load();
+    const attrs = { "/in.pdf": new Uint8Array([7]) };
+    const original = async ({ file }) => { if (file === "/bad.pdf") throw new Error("no"); return { getFilePathAsync: async () => "/stored" + file }; };
+    Zotero.Attachments = { importFromFile: original };
+    Zotero.File = { pathToFile: path => ({ path }) };
+    MF.Source.keepRecords.constructor("io", "this.IOUtils = io").call(null, {
+        getMacXAttr: async (p) => { if (!attrs[p]) throw new Error("none"); return attrs[p]; },
+        setMacXAttr: async (p, k, v) => { attrs[p] = v; },
+    });
+    MF.Source.keepRecords();
+    await Zotero.Attachments.importFromFile({ file: "/in.pdf" });
+    await Zotero.Attachments.importFromFile({ file: "/plain.pdf" });
+    await assert.rejects(Zotero.Attachments.importFromFile({ file: "/bad.pdf" }), /no/);
+    assert.deepEqual(Object.keys(attrs), ["/in.pdf", "/stored/in.pdf"]);
+    MF.Source.stopKeepingRecords();
+    assert.equal(Zotero.Attachments.importFromFile, original);
+});
+
+test("the page behind a PDF link is worked out for common sites", () => {
+    for (const [pdf, page] of [
+        ["https://policyreview.info/index.php/pr/article/download/123/456", "https://policyreview.info/index.php/pr/article/view/123"],
+        ["https://repo.example.edu/bitstream/handle/1721.1/1234/thesis.pdf?sequence=1", "https://repo.example.edu/handle/1721.1/1234"],
+        ["https://discovery.ucl.ac.uk/id/eprint/10040080/1/Paper.pdf", "https://discovery.ucl.ac.uk/id/eprint/10040080/"],
+        ["https://hal.science/hal-01234567v2/document", "https://hal.science/hal-01234567v2"],
+        ["https://openreview.net/pdf?id=abc", "https://openreview.net/forum?id=abc"],
+        ["https://aclanthology.org/2020.acl-main.463.pdf", "https://aclanthology.org/2020.acl-main.463/"],
+        ["https://proceedings.mlr.press/v119/chen20j/chen20j.pdf", "https://proceedings.mlr.press/v119/chen20j.html"],
+        ["https://proceedings.neurips.cc/paper_files/paper/2017/file/3f5ee243547dee91fbd053c1c4a845aa-Paper.pdf", "https://proceedings.neurips.cc/paper_files/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html"],
+        ["https://example.org/report.pdf", null]]) assert.equal(S.page(pdf), page, pdf);
+    assert.equal(S.identifiers("https://papers.ssrn.com/sol3/Delivery.cfm/SSRN_ID2972855_code123.pdf?abstractid=2972855&mirid=1").DOI, "10.2139/ssrn.2972855");
+});
