@@ -56,4 +56,4 @@ The main code is in `src/` and the interface is in `ui/`. To publish a release, 
 
 ## Licence
 
-MIT
+This plugin is available under the [MIT licence](LICENSE).
