@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+    <meta charset="utf-8"/>
+    <title>Metadata Filler for Zotero</title>
+    <link rel="stylesheet" href="chrome://metadata-filler/content/app.css"/>
+    <script src="chrome://metadata-filler/content/app.js"></script>
+    <script src="chrome://metadata-filler/content/settings.js"></script>
+</head>
+<body>
+    <header id="bar">
+        <select id="source" aria-label="Where to look"></select>
+        <input id="search" type="search" placeholder="Filter by title or creator" aria-label="Filter by title or creator"/>
+        <span class="grow"></span>
+        <button id="undo" class="quiet" hidden="hidden">Undo last change</button>
+        <button id="model" class="quiet"></button>
+    </header>
+    <main>
+        <section id="queue" aria-label="Items">
+            <div id="filters" role="toolbar" aria-label="Filter by problem"></div>
+            <div id="rows" role="listbox" aria-label="Items that need attention" tabindex="0"></div>
+            <footer id="batch"></footer>
+        </section>
+        <section id="detail" aria-label="Proposed changes"></section>
+        <section id="page" aria-label="PDF page"></section>
+    </main>
+    <dialog id="settings" aria-label="Settings"></dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

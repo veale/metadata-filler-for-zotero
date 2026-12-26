@@ -1,48 +1,50 @@
 #!/usr/bin/env bash
-set -eu
+# Builds metadata-filler-for-zotero-<version>.xpi and update.json into dist/.
+# On an Apple silicon Mac with the macOS 26 SDK this also builds the Apple
+# Intelligence helper. Set MF_REQUIRE_HELPER=1 to fail if that isn't possible.
+set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=$(jq -r '.version' manifest.json)
-OUT="metadata-filler-${VERSION}.xpi"
-rm -f "$OUT"
 
-# The Apple-only Swift helper is OPT-IN for local builds: most people don't
-# need it, and merely invoking `swift` on a Mac without Xcode CLI tools
-# triggers an install prompt. Set MF_BUILD_HELPER=1 to include it.
-#
-# CI builds the helper unconditionally (see .github/workflows/build.yml)
-# and ships it inside the released .xpi.
-if [ "${MF_BUILD_HELPER:-0}" = "1" ]; then
-  if [ "$(uname)" != "Darwin" ]; then
-    echo "MF_BUILD_HELPER=1 set but this isn't macOS — skipping helper build."
-  elif ! xcode-select -p >/dev/null 2>&1; then
-    echo "MF_BUILD_HELPER=1 set but Xcode CLI tools aren't installed — skipping helper build."
-    echo "  Run: xcode-select --install"
-  elif ! command -v swift >/dev/null 2>&1; then
-    echo "MF_BUILD_HELPER=1 set but 'swift' isn't on PATH — skipping helper build."
-  else
-    echo "→ Building fm-helper (MF_BUILD_HELPER=1)"
-    if (cd fm-helper && swift build -c release --arch arm64) ; then
-      mkdir -p bin
-      cp fm-helper/.build/arm64-apple-macosx/release/fm-helper bin/fm-helper
-      codesign --sign - --force --timestamp=none bin/fm-helper || true
-      chmod +x bin/fm-helper
-      echo "  ✓ helper built and ad-hoc signed"
-    else
-      echo "  ✗ helper build failed (likely missing macOS 26 SDK). Skipping."
-    fi
-  fi
+field() { node -p "const m=require('./manifest.json');m.$1"; }
+VERSION=$(field version)
+ID=$(field applications.zotero.id)
+XPI="metadata-filler-for-zotero-$VERSION.xpi"
+
+if [ "$(uname -sm)" = "Darwin arm64" ] && xcode-select -p >/dev/null 2>&1 \
+  && swift build --package-path native -c release --arch arm64; then
+  mkdir -p bin
+  cp "$(swift build --package-path native -c release --arch arm64 --show-bin-path)/mf-helper" bin/mf-helper
+  codesign --sign - --force --timestamp=none bin/mf-helper
 fi
 
-BIN_ARG=""
-if [ -f bin/fm-helper ]; then BIN_ARG="bin/"; fi
+if [ ! -x bin/mf-helper ]; then
+  if [ "${MF_REQUIRE_HELPER:-0}" = 1 ]; then echo "The Mac helper wasn't built." >&2; exit 1; fi
+  echo "Building without the Mac helper, so Apple Intelligence won't be offered."
+fi
 
-# Include fm-helper/ source (Package.swift + Sources/) inside the .xpi so the
-# in-dialog "Build helper now" button has something to compile against on
-# the user's Mac. Excludes build artifacts.
-HELPER_SRC=""
-if [ -d fm-helper ]; then HELPER_SRC="fm-helper/"; fi
+mkdir -p dist
+rm -f "dist/$XPI"
+zip -qr "dist/$XPI" manifest.json bootstrap.js src ui locale $([ -x bin/mf-helper ] && echo bin/mf-helper) -x "*.DS_Store"
 
-zip -r "$OUT" manifest.json bootstrap.js lib/ content/ locale/ $BIN_ARG $HELPER_SRC \
-  -x "*.DS_Store" "*/.DS_Store" \
-     "fm-helper/.build/*" "fm-helper/.swiftpm/*" "fm-helper/Package.resolved"
-echo "Built $OUT"
+cat > dist/update.json <<JSON
+{
+  "addons": {
+    "$ID": {
+      "updates": [
+        {
+          "version": "$VERSION",
+          "update_link": "https://github.com/veale/metadata-filler-for-zotero/releases/download/v$VERSION/$XPI",
+          "update_hash": "sha256:$(shasum -a 256 "dist/$XPI" | cut -d' ' -f1)",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "$(field applications.zotero.strict_min_version)",
+              "strict_max_version": "$(field applications.zotero.strict_max_version)"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+JSON
+echo "Built dist/$XPI"

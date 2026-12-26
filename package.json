@@ -1,9 +1,9 @@
 {
-  "name": "zotero-metadata-filler",
+  "name": "metadata-filler-for-zotero",
   "private": true,
-  "description": "Zotero 7 plugin: AI-powered metadata extraction from PDFs.",
+  "description": "Metadata Filler for Zotero: finds and fixes missing or wrong item metadata.",
   "scripts": {
-    "test": "node --test tests/llmClient.test.js tests/enrich.test.js tests/costEstimator.test.js",
+    "test": "node --test tests/*.test.js",
     "build": "bash scripts/build.sh"
   }
 }

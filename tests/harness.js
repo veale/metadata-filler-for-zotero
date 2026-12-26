@@ -1,48 +1,65 @@
-// Loads addon lib/ scripts (which assign to `var X = {...}` at file scope)
-// into the current Node realm so tests get same-realm objects (avoids
-// cross-realm prototype issues with assert.deepStrictEqual).
-//
-// We wrap each lib in an IIFE that returns its top-level `var` bindings as
-// an object, then merge those into the harness's return value.
+"use strict";
+// Loads src/*.js outside Zotero, with just enough of Zotero's API to run the
+// parts that decide what to believe. `Item` is a minimal in-memory item.
+const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
 
-const fs = require("fs");
-const path = require("path");
+const BASE = ["title", "date", "abstractNote", "language", "url", "extra"];
+const FIELDS = {
+    journalArticle: ["publicationTitle", "volume", "issue", "pages", "DOI", "ISSN"],
+    report: ["institution", "reportNumber", "reportType", "place", "pages", "DOI"],
+    preprint: ["repository", "archiveID", "DOI"],
+    book: ["publisher", "place", "ISBN", "edition", "series", "DOI"],
+    statute: ["nameOfAct", "dateEnacted"],
+    webpage: ["websiteTitle"],
+    document: ["publisher"],
+};
+const SPECIFIC = { statute: { title: "nameOfAct", date: "dateEnacted" }, report: { publisher: "institution" }, webpage: { publicationTitle: "websiteTitle" }, preprint: { publisher: "repository" } };
+const TYPES = Object.keys(FIELDS), CREATORS = ["author", "editor"];
+const ALL = [...new Set([...BASE, ...Object.values(FIELDS).flat()])];
+const id = (list, x) => (typeof x === "number" ? x : list.indexOf(x) + 1 || false);
+const has = (type, field) => FIELDS[type].includes(field) || (BASE.includes(field) && !SPECIFIC[type]?.[field]);
 
-function makeSandbox() {
-    return {
-        Zotero: {
-            debug: () => {},
-            Prefs: {
-                _store: {},
-                get(k) { return this._store[k]; },
-                set(k, v) { this._store[k] = v; },
-                clear(k) { delete this._store[k]; },
-            },
+function load(prefs = {}) {
+    const Zotero = {
+        isMac: true, debug() {}, logError() {},
+        ItemTypes: { getID: t => id(TYPES, t), getName: n => TYPES[n - 1], getTypes: () => TYPES.map((name, i) => ({ id: i + 1, name })), getLocalizedString: t => t },
+        ItemFields: {
+            getID: f => id(ALL, f), getName: n => ALL[n - 1], getLocalizedString: f => f,
+            isValidForType: (f, t) => has(TYPES[t - 1], ALL[f - 1]),
+            getFieldIDFromTypeAndBase: (t, f) => id(ALL, SPECIFIC[TYPES[t - 1]]?.[ALL[f - 1]]),
+            getBaseIDFromTypeAndField: (t, f) => id(ALL, Object.entries(SPECIFIC[TYPES[t - 1]] || {}).find(([, v]) => v === ALL[f - 1])?.[0]),
         },
+        CreatorTypes: { getID: c => id(CREATORS, c), getName: n => CREATORS[n - 1], getPrimaryIDForType: () => 1, isValidForItemType: () => true, getLocalizedString: c => c },
+        Date: { strToDate: s => ({ year: (String(s).match(/\b\d{4}\b/) || [])[0] }) },
+        Items: { get: () => [] },
     };
-}
-
-const TOP_LEVEL_NAMES = ["LLMClient", "Enrich", "CostEstimator", "PDFProcessor",
-    "FieldMappings", "Scanner"];
-
-function loadLib(sandbox, ...relPaths) {
-    for (const rel of relPaths) {
-        const code = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
-        // Build an IIFE: declare the var bindings inside, then return the
-        // names that ended up defined. We ride on the scripts themselves
-        // declaring `var Foo = ...` at the top level.
-        const exportSnippet = "return { " + TOP_LEVEL_NAMES.map(function(n) {
-            return n + ": typeof " + n + " !== 'undefined' ? " + n + " : undefined";
-        }).join(", ") + " };";
-        const fn = new Function("Zotero", "fetch", "setTimeout", "clearTimeout",
-            code + "\n" + exportSnippet);
-        const exports = fn(sandbox.Zotero, sandbox.fetch || (async () => { throw new Error("no fetch"); }),
-            setTimeout, clearTimeout);
-        for (const k in exports) {
-            if (exports[k] !== undefined) sandbox[k] = exports[k];
-        }
+    const MF = { version: "test" };
+    const scope = vm.createContext({ MF, Zotero, console, setTimeout, clearTimeout, URL, URLSearchParams, AbortController, AbortSignal });
+    for (const name of ["core", "text", "fields", "evidence", "source", "lookup", "llm", "health", "engine"]) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, "../src", name + ".js"), "utf8"), scope, { filename: name + ".js" });
     }
-    return sandbox;
+    const values = { provider: "openrouter", "model.openrouter": "test/model", promptStyle: "auto", lookups: true, denyDataCollection: true, images: "scans", customURL: "http://localhost:1/v1", ...prefs };
+    MF.Prefs.get = k => values[k];
+    MF.Prefs.hasKey = () => true;
+    MF.Prefs.getKey = async () => "k";
+    class Item {
+        constructor(type, fields = {}, creators = []) { this.itemTypeID = id(TYPES, type); this.f = fields; this.c = creators; }
+        isAttachment() { return false; }
+        isRegularItem() { return true; }
+        getAttachments() { return []; }
+        getField(f) { return this.f[f] || ""; }
+        getCreators() { return this.c; }
+    }
+    return { MF, Zotero, Item };
 }
 
-module.exports = { makeSandbox, loadLib };
+// Pages from lines of text. A line may be [text, height].
+function doc(MF, ...pages) {
+    return MF.Evidence.index({ pageCount: pages.length, links: [], embedded: {}, pages: pages.map((lines, n) => ({
+        number: n + 1, width: 600, height: 800,
+        items: lines.map((l, i) => { const [str, h] = Array.isArray(l) ? l : [l, 10]; return { str, x: 50, y: 40 + i * 20, w: 400, h, eol: true }; }),
+    })) });
+}
+// Objects made inside the vm have other prototypes; compare as plain data
+const plain = x => JSON.parse(JSON.stringify(x));
+module.exports = { load, doc, plain };

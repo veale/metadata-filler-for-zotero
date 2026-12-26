@@ -1,0 +1,266 @@
+/* global MF */
+"use strict";
+
+// Finds where a value is printed in a PDF, and decides whether a value a model
+// returned is actually supported by the page. This is the guard against
+// hallucination: nothing a model says is trusted because the model said it.
+//
+// A document is { pages: [{ number, width, height, items: [{ str, x, y, w, h, eol }] }] }
+// with item boxes in page units measured from the top left.
+MF.Evidence = {
+    // Precompute the searchable form of each page.
+    index(doc) {
+        for (let page of doc.pages) {
+            let squashed = "", owner = [], text = "", starts = [];
+            page.items.forEach((item, i) => {
+                starts.push(text.length);
+                let chars = [...String(item.str)];
+                chars.forEach((c, k) => {
+                    let s = MF.Text.squash(c);
+                    for (let unit of s) {
+                        for (let u = 0; u < unit.length; u++) owner.push([i, k / chars.length, (k + 1) / chars.length]);
+                        squashed += unit;
+                    }
+                });
+                text += item.str + (item.eol ? "\n" : " ");
+            });
+            page.squashed = squashed;
+            page.owner = owner;
+            page.text = text.replace(/[^\S\n]+/g, " ").replace(/(\p{L})-\n(\p{Ll})/gu, "$1$2");
+        }
+        doc.text = doc.pages.map(p => p.text).join("\n");
+        return doc;
+    },
+
+    _rects(page, from, to) {
+        let boxes = new Map();
+        for (let i = from; i < to; i++) {
+            let [item, a, b] = page.owner[i];
+            let box = boxes.get(item);
+            if (!box) boxes.set(item, box = [a, b]);
+            box[0] = Math.min(box[0], a);
+            box[1] = Math.max(box[1], b);
+        }
+        return [...boxes].map(([i, [a, b]]) => {
+            let it = page.items[i];
+            return { x: it.x + it.w * a, y: it.y, w: it.w * (b - a), h: it.h };
+        });
+    },
+
+    // Where a value is printed, or null. Short values must stand alone as words.
+    locate(doc, value, { maxPage = Infinity } = {}) {
+        let needle = MF.Text.squash(value);
+        if (!needle) return null;
+        for (let page of doc.pages) {
+            if (page.number > maxPage) break;
+            if (needle.length < 6 && !this._hasWords(page.text, value)) continue;
+            let at = page.squashed.indexOf(needle);
+            if (at < 0) continue;
+            return { page: page.number, rects: this._rects(page, at, at + needle.length) };
+        }
+        return null;
+    },
+
+    _hasWords(text, value) {
+        return (" " + MF.Text.words(text).join(" ") + " ").includes(" " + MF.Text.words(value).join(" ") + " ");
+    },
+
+    _matchPattern(doc, regex, maxPage = Infinity) {
+        for (let page of doc.pages) {
+            if (page.number > maxPage) break;
+            let m = page.text.match(regex);
+            if (m) return this.locate({ pages: [page] }, m[0]) || { page: page.number, rects: [] };
+        }
+        return null;
+    },
+
+    // Judge one value from a model. Returns { status, value, where, note }:
+    //   found        printed in the document
+    //   check        plausible, but needs a person to look
+    //   unsupported  not in the document, so it must not be used
+    judge(doc, field, raw, { simple = false } = {}) {
+        const T = MF.Text;
+        const no = note => ({ status: "unsupported", value: raw, note });
+
+        if (field === "authors" || field === "editors") return this._judgePeople(doc, field, raw, simple);
+
+        let value = T.tidy(T.decodeEntities(raw));
+        if (!value || /^(n\/?a|none|null|unknown|not (printed|available|found|specified|stated|given|provided|applicable)|empty|string)\.?$/i.test(value)) return null;
+
+        if (field === "language") {
+            let code = value.toLowerCase().slice(0, 2);
+            return /^[a-z]{2}([-_][a-z]{2})?$/i.test(value)
+                ? { status: "check", value: code, note: "Judged from the text" } : no("Not a language code");
+        }
+
+        if (field === "date") return this._judgeDate(doc, value);
+
+        if (field === "volume" || field === "issue") {
+            let n = T.tidy(value.replace(/^(vol(ume)?|no|nr|issue|number)\.?\s*/i, ""));
+            if (!/^[\p{L}\d][\p{L}\d\-–/ ]{0,11}$/u.test(n)) return no("Not a number");
+            let e = n.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+            let labelled = field === "volume"
+                ? new RegExp(`\\b(vol(ume)?|band|tome|jg)\\b\\.?\\s*${e}\\b|\\b${e}\\s*\\(\\s*\\d+[^)]{0,6}\\)`, "i")
+                : new RegExp(`\\b(no|nr|issue|number|heft|iss)\\b\\.?\\s*${e}\\b|\\b\\d+\\s*\\(\\s*${e}\\s*\\)`, "i");
+            let where = this._matchPattern(doc, labelled);
+            if (where) return { status: "found", value: n, where };
+            where = this.locate(doc, n);
+            return where ? { status: "check", value: n, where, note: "The number is printed, but not labelled as the " + field }
+                : no("This number isn't printed in the pages read");
+        }
+
+        if (field === "pages") {
+            let m = value.match(/^(?:pp?\.?\s*)?([a-z]?\d+)\s*[-–—]\s*([a-z]?\d+)$/i);
+            if (!m) {
+                let where = /^[a-z]?\d+$/i.test(value) && this.locate(doc, value);
+                return where ? { status: "check", value, where, note: "A single number, so please confirm" } : no("Not a page range");
+            }
+            let where = this._matchPattern(doc, new RegExp(`\\b${m[1]}\\s*[-–—]\\s*${m[2]}\\b`, "i"));
+            return where ? { status: "found", value: `${m[1]}-${m[2]}`, where } : no("This page range isn't printed in the pages read");
+        }
+
+        if (field === "abstractNote") {
+            let words = T.words(value);
+            if (words.length < 20) return no("Too short to be an abstract");
+            let hay = doc.pages.map(p => p.squashed).join(""), hits = 0, total = 0;
+            for (let i = 0; i + 5 <= words.length; i += 3, total++) if (hay.includes(words.slice(i, i + 5).join(""))) hits++;
+            let share = hits / total;
+            let where = this.locate(doc, words.slice(0, 8).join(" "));
+            value = value.replace(/^(abstract|summary)\s*[:.—-]?\s+(?=\p{Lu})/iu, "");
+            if (share >= 0.85) return { status: "found", value, where };
+            if (share >= 0.6) return { status: "check", value, where, note: "Mostly matches the page, but not word for word" };
+            return no("Doesn't match the text of the document");
+        }
+
+        let where = this.locate(doc, value);
+        if (!where && field === "title") {
+            let main = value.split(/:\s|\s[–—]\s/)[0];
+            if (T.squash(main).length >= 12 && (where = this.locate(doc, main))) {
+                return { status: "check", value, where, note: "Only the main title was found on the page" };
+            }
+        }
+        if (!where) return no("Not printed in the pages read");
+        if (field === "title") {
+            let junk = T.junkTitle(value);
+            if (junk) return no("This title " + junk);
+            if (where.page > 3) return { status: "check", value, where, note: "Found, but not near the front" };
+        }
+        if (simple && MF.Fields.RELATIONAL.has(field)) {
+            return { status: "check", value, where, note: "The words are printed, but small models often mix up organisations" };
+        }
+        return { status: "found", value, where };
+    },
+
+    _judgeDate(doc, value) {
+        let iso = MF.Text.parseDate(value);
+        if (!iso) return { status: "unsupported", value, note: "Not a date" };
+        let [y, mo, d] = iso.split("-");
+        if (+y > new Date().getFullYear() + 1) return { status: "unsupported", value: iso, note: "In the future" };
+        let printed = this.locate(doc, value);
+        let year = this._matchPattern(doc, new RegExp(`(?<!\\d)${y}(?!\\d)`));
+        if (!year) return { status: "unsupported", value: iso, note: "The year isn't printed in the pages read" };
+        // Precision the page doesn't support is dropped, not trusted.
+        let result = iso, where = printed || year, note;
+        if (mo && !printed) {
+            let name = MF.Text.MONTHS[+mo - 1].slice(0, 3) + "[a-z]*\\.?";
+            let day = d && `0?${+d}(?:st|nd|rd|th)?`;
+            let full = d && this._matchPattern(doc, new RegExp(
+                `\\b${day},? ${name},? ${y}|\\b${name} ${day},? ${y}|\\b${y}-${mo}-${d}\\b`, "i"));
+            let month = this._matchPattern(doc, new RegExp(`\\b${name},? ${y}|\\b${y}-${mo}\\b`, "i"));
+            if (full) where = full;
+            else if (month) { result = `${y}-${mo}`; where = month; }
+            else { result = y; where = year; }
+            if (result !== iso) note = "Shortened to what is actually printed";
+        }
+        // "Accessed 3 May 2024" and "Received …" are dates, but the wrong ones.
+        let page = doc.pages.find(p => p.number === where.page);
+        let at = page ? page.text.search(new RegExp(y)) : -1;
+        if (printed && page) {
+            let i = page.text.toLowerCase().indexOf(value.toLowerCase());
+            if (i >= 0) at = i;
+        }
+        let before = at > 0 ? page.text.slice(Math.max(0, at - 28), at) : "";
+        if (/(accessed|downloaded|retrieved|received|submitted|printed on|last (visited|modified))\W*(on|at|:)?\W*$/i.test(before)) {
+            return { status: "check", value: result, where, note: "This looks like an access or submission date" };
+        }
+        return { status: "found", value: result, where, note };
+    },
+
+    _judgePeople(doc, field, raw, simple) {
+        const T = MF.Text;
+        let list = (Array.isArray(raw) ? raw : []).map(p => ({
+            firstName: T.tidy(p?.firstName).replace(/[*†‡§¶,\d]+$/, "").trim(),
+            lastName: T.tidy(p?.lastName).replace(/[*†‡§¶,\d]+$/, "").trim(),
+        })).filter(p => p.lastName || p.firstName).map(p => {
+            if (!p.lastName) return { firstName: "", lastName: p.firstName };
+            // "Aidan" + "N. Gomez": initials belong with the given names
+            let m = p.lastName.match(/^((?:\p{Lu}\.[\s-]?)+)(\p{L}.+)$/u);
+            return m ? { firstName: T.tidy(p.firstName + " " + m[1]), lastName: m[2] } : p;
+        });
+        if (!list.length) return null;
+        let kept = [], dropped = [], where = null, official = false, seen = new Set();
+        for (let p of list) {
+            let full = T.tidy(p.firstName + " " + p.lastName);
+            let key = T.squash(full);
+            if (!key || seen.has(key) || T.junkCreator(p)) continue;
+            seen.add(key);
+            let spot = this.locate(doc, full) || this.locate(doc, p.lastName + " " + p.firstName);
+            let surname = spot || this.locate(doc, p.lastName);
+            if (!surname) { dropped.push(full); continue; }
+            if (!spot && p.firstName) {
+                // The surname is printed but this given name isn't. Accept it only
+                // when at least the first given name appears on the same page.
+                let page = doc.pages.find(x => x.number === surname.page);
+                if (!this._hasWords(page.text, p.firstName.split(" ")[0].replace(/\.$/, ""))) { dropped.push(full); continue; }
+            }
+            kept.push(p);
+            if (!where) where = { page: surname.page, rects: [] };
+            if (surname.page === where.page) where.rects.push(...surname.rects);
+            let text = doc.pages.find(x => x.number === surname.page).text;
+            let i = text.indexOf(p.lastName);
+            if (i >= 0 && /^[\s,–-]*(NIST |the |acting |under |deputy |former )*(director|secretary|minister|president|chair|commissioner|vice[- ]chancellor|supervisor|examiner)\b/i
+                .test(text.slice(i + p.lastName.length, i + p.lastName.length + 50))) official = true;
+        }
+        if (!kept.length) return { status: "unsupported", value: list, note: "These names aren't printed in the pages read" };
+        let note = dropped.length ? `Left out ${dropped.join(", ")}: not printed` : undefined;
+        let status = dropped.length ? "check" : "found";
+        if (official) {
+            status = "check";
+            note = "At least one name is printed with an official title, so may not be an author";
+        }
+        if (simple && field === "editors") status = "check";
+        return { status, value: kept, where, note };
+    },
+
+    // The abstract by its heading, no model needed. Returns text or null.
+    abstractByHeading(doc) {
+        let text = doc.pages.slice(0, 3).map(p => p.text).join("\n");
+        let start = text.match(/(?:^|\n)[ \t]*(abstract|summary)[ \t]*[:.—–-]?[ \t]*(?:\n|(?=\p{Lu}))/iu);
+        if (!start) return null;
+        let rest = text.slice(start.index + start[0].length);
+        let end = rest.search(/\n[ \t]*(key ?words|index terms|jel\b|ccs concepts|(\d+\.?|I\.)?[ \t]*introduction\b|contents\b|citation:|copyright|©|received:)/i);
+        if (end < 0) return null;
+        let out = MF.Text.tidy(rest.slice(0, end));
+        let n = MF.Text.words(out).length;
+        return n >= 40 && n <= 500 && /[.!?)”"]$/.test(out) ? out : null;
+    },
+
+    // The most prominent text on page one: usually the title.
+    biggestText(doc) {
+        let page = doc.pages[0];
+        if (!page) return null;
+        let items = page.items.filter(i => /\p{L}{2}/u.test(i.str) && i.y < page.height * 0.7 && i.w > i.h * 0.5);
+        let sizes = new Map();
+        for (let i of items) {
+            let size = Math.round(i.h);
+            sizes.set(size, (sizes.get(size) || 0) + i.str.trim().length);
+        }
+        for (let size of [...sizes.keys()].sort((a, b) => b - a)) {
+            if (sizes.get(size) < 12) continue;
+            let run = MF.Text.tidy(items.filter(i => Math.abs(Math.round(i.h) - size) <= 1).map(i => i.str).join(" "));
+            if (MF.Text.words(run).length >= 3 && run.length <= 300 && !MF.Text.junkTitle(run)) return run;
+            if (run.length > 300) return null;
+        }
+        return null;
+    },
+};
