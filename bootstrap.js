@@ -6,7 +6,7 @@ var MF;
 var chromeHandle;
 const TAB_TYPE = "metadata-filler";
 const FTL = "metadata-filler-for-zotero.ftl";
-const SCRIPTS = ["core", "text", "fields", "evidence", "apple", "source", "pdf", "lookup", "llm", "health", "engine"];
+const SCRIPTS = ["core", "text", "language", "fields", "evidence", "apple", "source", "pdf", "lookup", "llm", "health", "engine"];
 
 function install() {}
 function uninstall() {}

@@ -52,3 +52,16 @@ test("small models are asked in small groups", async () => {
     await MF.LLM.ask({ doc: doc(MF, ["T"]), fields: MF.Fields.TYPES.journalArticle.ask });
     assert.deepEqual(asked, [3, 4]);
 });
+
+test("small models are recognised by size and asked simply", () => {
+    for (const [m, small] of [["meta-llama/llama-3.1-8b-instruct", true], ["google/gemma-3-12b-it", true], ["meta-llama/llama-3.3-70b-instruct", false], ["deepseek/deepseek-v4-flash", false], ["google/gemma-4-26b-a4b-it", false]]) {
+        assert.equal(load({ "model.openrouter": m }).MF.LLM.simple, small, m);
+    }
+});
+
+test("translations are cleaned up, and useless ones dropped", async () => {
+    const { MF } = load();
+    const run = async (t) => { MF.LLM._send = async () => ({ data: { translation: t } }); return (await MF.LLM.translateTitle("Data i kommunerne")).translation; };
+    assert.equal(await run('"Data in the Municipalities"'), "Data in the Municipalities");
+    for (const t of ["", "Data i kommunerne", "See https://x.y", "x".repeat(200)]) assert.equal(await run(t), "", t);
+});

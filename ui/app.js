@@ -221,7 +221,7 @@ var App = {
                         win: window, signal: run.controller.signal,
                         onStage: (s) => { entry.stage = s; this.refreshRow(entry); if (entry === this.selected) this.drawDetail(); },
                     });
-                    entry.choices = new Map(entry.result.proposals.map(p => [p.field, { on: p.ticked, value: p.value }]));
+                    entry.choices = this.choicesFor(entry.result);
                     run.cost += entry.result.cost;
                     entry.state = "ready";
                 }
@@ -246,7 +246,7 @@ var App = {
     previewTidy(entries) {
         for (let entry of entries) {
             entry.result = MF.Engine.tidy(entry.item);
-            entry.choices = new Map(entry.result.proposals.map(p => [p.field, { on: p.ticked, value: p.value }]));
+            entry.choices = this.choicesFor(entry.result);
             entry.state = "ready";
         }
         this.drawQueue(); this.drawDetail();
@@ -270,6 +270,15 @@ var App = {
         let apply = ready.length > 1 && h("button.primary", { onclick: () => this.applyAll(ready) }, `Apply ticked changes to ${ready.length} items`);
         box.replaceChildren(...[apply, next].filter(Boolean));
         box.hidden = !apply && !next;
+    },
+
+    // What's ticked and typed for each row. Your own edits survive a change of type.
+    choicesFor(result, old) {
+        let rows = [...result.proposals, ...(result.manual || [])];
+        return new Map(rows.map((p) => {
+            let kept = old?.get(p.field);
+            return [p.field, kept && (kept.edited || kept.touched) && (p.status !== "manual" || kept.edited) ? kept : { on: p.ticked, value: p.value }];
+        }));
     },
 
     // ── Proposed changes ─────────────────────────────────────
@@ -296,6 +305,10 @@ var App = {
             if (result.record) scroll.append(h("p.about", null, h("span.badge." + (result.record.loose ? "check" : "verified"), null, result.record.label)));
             if (result.proposals.length) scroll.append(h("div.changes", null, result.proposals.map(p => this.drawChange(entry, p))));
             else scroll.append(h("p.about", { style: "margin-top:18px" }, "No better values were found for this item."));
+            if (result.manual?.length) {
+                scroll.append(h("h2.section", null, "Nothing suggested for these"), h("p.about", null, "Type to fill in or correct them."),
+                    h("div.changes", null, result.manual.map(p => this.drawChange(entry, p))));
+            }
             if (result.rejected.length) {
                 scroll.append(h("details.rejected", null, h("summary", null, `${plural(result.rejected.length, "answer")} from the model rejected`),
                     result.rejected.map(r => h("div", null, h("b", null, MF.Fields.label(r.field) + ": "), h("s", null, r.value.slice(0, 200)), ` ${r.note}.`))));
@@ -327,7 +340,8 @@ var App = {
 
     drawChange(entry, p) {
         let choice = entry.choices.get(p.field), id = "c-" + p.field;
-        let text = MF.Engine.display(p.field, choice.value);
+        let people = p.field === "creators", manual = p.status === "manual";
+        let text = choice.text ?? (people ? MF.Engine.creatorLines(choice.value).join("\n") : MF.Engine.display(p.field, choice.value));
         let update = () => {
             row.classList.toggle("on", choice.on);
             box.checked = choice.on;
@@ -336,42 +350,63 @@ var App = {
             button.textContent = this.applyLabel(entry, n);
             this.refreshRow(entry); this.drawBatch();
         };
-        let box = h("input", { type: "checkbox", id, checked: choice.on, onchange: () => {
-            choice.on = box.checked;
-            if (p.field === "itemType" && entry.result.retype) this.retype(entry, choice.on ? p.value : null);
+        let box = h("input", { type: "checkbox", id, checked: choice.on, disabled: manual && !choice.edited, onchange: () => {
+            choice.on = box.checked; choice.touched = true;
+            if (p.field === "itemType") this.retype(entry, choice.on ? p.value : null);
             else update();
         } });
-        const LABEL = { verified: "Verified", found: p.where ? `On page ${p.where.page}` : "In the PDF", file: "From the file", check: "Please check", tidy: "Tidy-up" };
+        const LABEL = { verified: "Verified", found: p.where ? `On page ${p.where.page}` : "In the PDF", file: "From the file", check: "Please check", tidy: "Tidy-up", model: "Suggested by the model", manual: p.fills ? "Empty" : "Unchanged" };
         let label = choice.edited ? "Edited by you" : LABEL[p.status], kind = choice.edited ? "edited" : p.status;
         let badge = p.where && !choice.edited
             ? h("button.badge." + kind, { title: "Show this on the page", onclick: () => this.showEvidence(p) }, label)
             : h("span.badge." + kind, null, label);
-        let editable = !["itemType", "creators"].includes(p.field);
+        let editable = p.field !== "itemType";
         let value = editable
             ? h("textarea.new", { rows: "1", "aria-label": p.label, value: text, onfocus: () => this.showEvidence(p, true),
-                oninput: () => { choice.value = value.value.trim(); choice.on = !!choice.value; choice.edited = true; badge.textContent = "Edited by you"; badge.className = "badge edited"; update(); } })
+                placeholder: people ? "Surname, first names. One person to a line" : manual ? "Type here" : undefined,
+                oninput: () => {
+                    choice.text = value.value;
+                    choice.value = people ? MF.Engine.parseCreators(value.value, this.typeNow(entry), Array.isArray(p.value) ? p.value : []) : value.value.trim();
+                    choice.on = !!choice.value.length; choice.edited = true; box.disabled = false;
+                    if (people) reading.textContent = this.readBack(choice.value);
+                    badge.textContent = "Edited by you"; badge.className = "badge edited"; update();
+                } })
             : h("div.new", null, text);
-        let old = !p.fills && h("div.old" + (p.field === "abstractNote" ? ".long" : ""), null, MF.Engine.display(p.field, p.now));
+        let reading = people && h("div.note", { "aria-live": "polite" }, choice.edited ? this.readBack(choice.value) : "");
+        let old = !p.fills && !manual && h("div.old" + (p.field === "abstractNote" ? ".long" : ""), null, MF.Engine.display(p.field, p.now));
         let row = h("div.change", { "data-field": p.field }, box,
             h("div.head", null, h("label", { htmlFor: id }, p.label), badge),
-            old, value, p.note && h("div.note", null, p.note));
+            old, value, reading, p.note && h("div.note", null, p.note));
         row.classList.toggle("on", choice.on);
         return row;
     },
 
+    // How typed-in creators were understood
+    readBack(list) {
+        if (!list.length) return "";
+        return "Will save " + list.map(c => c.fieldMode === 1 ? `${c.lastName} (one name)` : `${c.firstName} / ${c.lastName}`).join("; ");
+    },
+
     // Rebuild the proposals for another item type, keeping what you've decided.
     retype(entry, type) {
-        if (entry.result.retype) {
-            entry.result.retype(type);
-            let old = entry.choices;
-            entry.choices = new Map(entry.result.proposals.map(p => [p.field, old.get(p.field) || { on: p.ticked, value: p.value }]));
+        if (entry.result.ctx) {
+            MF.Engine.retype(entry.result, type);
+            entry.choices = this.choicesFor(entry.result, entry.choices);
         }
         this.drawDetail(); this.refreshRow(entry); this.drawBatch();
     },
 
+    // The item type as currently chosen
+    typeNow(entry) {
+        if (entry.result.newType) return entry.typeChoice || entry.result.newType;
+        let change = entry.choices.get("itemType");
+        return change?.on ? change.value : entry.result.ctx.original;
+    },
+
     changes(entry) {
         if (!entry.result || entry.state !== "ready") return [];
-        let list = entry.result.proposals.filter(p => entry.choices.get(p.field).on && entry.choices.get(p.field).value)
+        let list = [...entry.result.proposals, ...(entry.result.manual || [])]
+            .filter((p) => { let c = entry.choices.get(p.field); return c.on && c.value?.length && (p.status !== "manual" || c.edited); })
             .map(p => ({ field: p.field, value: entry.choices.get(p.field).value }));
         if (entry.result.newType) {
             // A new parent item needs a title before it can be made

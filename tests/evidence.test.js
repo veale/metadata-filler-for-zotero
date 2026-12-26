@@ -19,6 +19,7 @@ test("invented values are refused", () => {
     assert.equal(judge("pages", "1-141").status, "unsupported");
     assert.equal(judge("volume", "99").status, "unsupported");
     assert.equal(judge("date", "2015").status, "unsupported");
+    assert.equal(judge("reportNumber", "Radboud University").status, "unsupported");
     assert.equal(judge("authors", [{ firstName: "Jane", lastName: "Doe" }]).status, "unsupported");
 });
 
@@ -50,4 +51,19 @@ test("small models never get organisations accepted outright", () => {
 
 test("empty-ish answers count as no answer", () => {
     for (const v of ["", "N/A", "unknown", "Not printed"]) assert.equal(judge("publisher", v), null, v);
+});
+
+test("languages are understood however they're written, and never rejected", () => {
+    for (const v of ["da", "dan", "Danish", "dansk", "da-DK", "DA", "Danish (Denmark)"]) assert.deepEqual([judge("language", v).status, judge("language", v).value], ["check", "da"], v);
+    assert.equal(judge("language", "German").value, "de");
+    assert.equal(judge("language", "Middle Elvish").status, "check");
+});
+
+test("dates and numbers printed in other languages count", () => {
+    const danish = doc(MF, ["Rapport om data i kommunerne", "Udgivet 12. marts 2021", "Årgang 14, nr. 3"]);
+    const j = (f, v) => { const r = E.judge(danish, f, v); return [r.status, r.value]; };
+    assert.deepEqual(j("date", "12. marts 2021"), ["found", "2021-03-12"]);
+    assert.deepEqual(j("date", "2021-03-12"), ["found", "2021-03-12"]);
+    assert.deepEqual(j("volume", "14"), ["found", "14"]);
+    assert.deepEqual(j("issue", "3"), ["found", "3"]);
 });

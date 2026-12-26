@@ -43,11 +43,12 @@ test("no proposal when nothing would really change", () => {
 test("a lying model: inventions are rejected and stray identifiers ignored", async () => {
     const { MF, Item } = load({ lookups: false });
     MF.LLM.ask = async () => ({ simple: false, cost: 0, data: { title: "Counting Insects", authors: [{ firstName: "Jane", lastName: "Doe" }], institution: "Made Up Institute", date: "2017", url: "https://fake.example", DOI: "10.1/fake" } });
-    const result = { item: new Item("report"), proposals: [], rejected: [], notes: [], newType: null };
-    await MF.Engine._fromModel(result, { fields: MF.Fields.TYPES.report.ask }, { doc: doc(MF, ["Counting Insects", "2017"]), type: "report", isPDF: false,
+    const pages = doc(MF, ["Counting Insects", "2017"]), item = new Item("report");
+    const result = { item, proposals: [], rejected: [], notes: [], newType: null, doc: pages, ctx: { item, original: "report", current: () => "", creatorsNow: [], flagged: new Set() } };
+    await MF.Engine._fromModel(result, { fields: MF.Fields.TYPES.report.ask }, { doc: pages, type: "report", isPDF: false,
         current: () => "", creatorsNow: [], flagged: new Set(), onStage() {} });
     assert.deepEqual(result.proposals.map(p => p.field).sort(), ["date", "title"]);
-    assert.deepEqual(result.rejected.map(r => r.field).sort(), ["creators", "institution"]);
+    assert.deepEqual(Array.from(result.rejected, r => r.field).sort(), ["creators", "institution"]);
 });
 
 test("health: bad titles are major, minor gaps are not, and complete items pass", () => {
@@ -73,4 +74,99 @@ test("an article's handling editor is left out", () => {
     const json = { ...record, creators: [...record.creators, { firstName: "Eric", lastName: "Lamb", creatorType: "editor" }] };
     MF.Engine._fromRecord(result, { json }, { type: "journalArticle", isPDF: false, current: () => "", creatorsNow: [], flagged: new Set() });
     assert.equal(result.proposals.find(p => p.field === "creators").value.length, 1);
+});
+
+// Run the model stage on an existing item
+async function recheck(MF, Item, { type, fields, creators, pages, answer, simple = false }) {
+    MF.LLM.ask = async (q) => { recheck.asked = q; return { simple, cost: 0, data: answer }; };
+    Object.defineProperty(MF.LLM, "simple", { value: simple, configurable: true });
+    const item = new Item(type, fields, creators), d = doc(MF, ...pages);
+    const current = f => fields[f] || "", creatorsNow = creators;
+    const result = { item, proposals: [], rejected: [], notes: [], newType: null, doc: d };
+    result.ctx = { item, isPDF: false, original: type, current, creatorsNow, flagged: new Set() };
+    result.suspect = MF.Engine._suspect(d, { titleNow: fields.title, creatorsNow, dateNow: fields.date });
+    const ctx = { ...result.ctx, doc: d, type, onStage() {} };
+    const target = await MF.Engine._fromModel(result, MF.Engine._needs(result, ctx), ctx);
+    MF.Engine._finish(result, target);
+    return result;
+}
+const filler = Array(12).fill("Ordinary body text that fills out the front page of this document");
+const row = (r, f) => r.proposals.find(p => p.field === f);
+const good = { title: "Counting Insects in Danish Fields", date: "2017", publicationTitle: "Journal" };
+const page = [["Counting Insects in Danish Fields", "Caspar Hallmann and Martin Sorg", "Journal 2017", ...filler]];
+const real = [{ firstName: "Caspar", lastName: "Hallmann" }, { firstName: "Martin", lastName: "Sorg" }];
+
+test("an author who isn't in the PDF is replaced; one who is, is only questioned", async () => {
+    const { MF, Item } = load();
+    const run = (creators, simple) => recheck(MF, Item, { type: "journalArticle", fields: good, creators, pages: page, answer: { authors: real, title: good.title }, simple });
+    assert.equal(row(await run([{ firstName: "Web", lastName: "Editor", creatorTypeID: 1 }]), "creators").ticked, true, "not printed at all");
+    assert.equal(row(await run([{ firstName: "Web", lastName: "Editor", creatorTypeID: 1 }], true), "creators").ticked, false, "small models only suggest");
+    assert.equal(row(await run([{ firstName: "Caspar", lastName: "Hallmann", creatorTypeID: 1 }]), "creators").ticked, true, "co-author missing");
+    assert.equal(row(await run([{ firstName: "Hallmann", lastName: "Caspar", creatorTypeID: 1 }, { firstName: "Sorg", lastName: "Martin", creatorTypeID: 1 }]), "creators").ticked, true, "names the wrong way round");
+    assert.equal(row(await run([{ firstName: "Caspar", lastName: "Hallmann", creatorTypeID: 1 }, { firstName: "A", lastName: "Third", creatorTypeID: 1 }]), "creators").ticked, false, "partly right");
+    assert.equal(row(await run([{ firstName: "C.", lastName: "Hallmann", creatorTypeID: 1 }, { firstName: "Martin", lastName: "Sorg", creatorTypeID: 1 }]), "creators"), undefined, "already right");
+});
+
+test("with the wrong PDF attached, nothing is ticked over existing details", async () => {
+    const { MF, Item } = load();
+    const r = await recheck(MF, Item, { type: "journalArticle", fields: { ...good, title: "A Treatise on Maritime Law" }, creators: [{ firstName: "Ann", lastName: "Other", creatorTypeID: 1 }], pages: page, answer: { authors: real, title: good.title, date: "2017", volume: "17", language: "en" } });
+    assert.ok(r.suspect.mismatch);
+    assert.deepEqual(r.proposals.filter(p => p.ticked).map(p => p.field), []);
+    assert.equal(row(r, "title").ticked, false);
+});
+
+test("a capable model may change the type, ticked only if nothing is lost", async () => {
+    const { MF, Item } = load();
+    const run = (fields, type, simple, itemType = "report") => recheck(MF, Item, { type, fields, creators: [], pages: page, answer: { itemType }, simple });
+    assert.deepEqual([row(await run({ title: good.title }, "webpage"), "itemType").value, recheck.asked.typeNow], ["report", "webpage"]);
+    assert.equal(row(await run({ title: good.title }, "webpage"), "itemType").ticked, true);
+    const lossy = row(await run({ ...good, volume: "3" }, "journalArticle"), "itemType");
+    assert.equal(lossy.ticked, false);
+    assert.match(lossy.note, /lose .*volume/);
+    assert.equal(row(await run({ title: good.title }, "webpage", true), "itemType"), undefined, "not for small models");
+    assert.equal(recheck.asked.types, undefined);
+    assert.equal(row(await run({ title: good.title }, "webpage", false, "document"), "itemType"), undefined, "unsure isn't a reason");
+});
+
+test("main fields with no suggestion can be typed in, for the type chosen", async () => {
+    const { MF, Item } = load();
+    const r = await recheck(MF, Item, { type: "webpage", fields: { title: good.title }, creators: [], pages: page, answer: { itemType: "report" } });
+    assert.ok(r.manual.find(m => m.field === "institution" && m.fills));
+    assert.ok(r.manual.find(m => m.field === "title" && !m.fills));
+    MF.Engine._propose(r, { field: "language", now: "", value: "da", status: "tidy" });
+    MF.Engine.retype(r, null);
+    assert.equal(row(r, "language").ticked, true, "suggestions that don't depend on the type stay ticked");
+    assert.ok(!r.manual.some(m => m.field === "institution"));
+});
+
+test("typed creators are understood, and untouched lines keep their split", () => {
+    const { MF } = load();
+    const before = [{ firstName: "Ursula K.", lastName: "Le Guin", creatorType: "author" }, { firstName: "", lastName: "Big Office", fieldMode: 1, creatorType: "author" }];
+    const lines = MF.Engine.creatorLines(before);
+    const out = MF.Engine.parseCreators([...lines, "Jan van der Berg", "Ministry of Justice", "Hansen, Mette (editor)", "Aristotle"].join("\n"), "report", before);
+    assert.deepEqual(Array.from(out, c => [c.firstName, c.lastName, c.creatorType, c.fieldMode || 0].join("|")), ["Ursula K.|Le Guin|author|0", "|Big Office|author|1", "Jan|van der Berg|author|0",
+        "|Ministry of Justice|author|1", "Mette|Hansen|editor|0", "|Aristotle|author|1"]);
+});
+
+test("titles get the chosen case and keep or gain a translation", () => {
+    const { MF, Item } = load({ titleCase: "title" });
+    const run = (now, style, proposed) => {
+        const r = { item: new Item("report"), proposals: [], titleStyle: style, ctx: { current: f => f === "title" ? now : "" } };
+        if (proposed) MF.Engine._propose(r, { field: "title", now, value: proposed, status: "verified", replace: true });
+        MF.Engine._styleTitle(r, "report");
+        return r.proposals[0]?.value;
+    };
+    assert.equal(run("Counting insects", { english: true }), "Counting Insects");
+    assert.equal(run("Counting Insects", { english: true }), undefined);
+    assert.equal(run("Data i kommunerne", { english: false, translation: "Data in the municipalities", by: "m" }), "Data i kommunerne [Data in the Municipalities]");
+    assert.equal(run("Data i kommunerne [Data in the Municipalities]", { english: false, translation: "Data in the Municipalities" }), undefined);
+    assert.equal(run("Data i kommunerne [Data in the Municipalities]", { english: false, translation: "Data in the Municipalities" }, "Data i kommunerne"), undefined, "a record doesn't strip the translation");
+});
+
+test("an answer repeated in the wrong field is ignored, and a fuller date accepted", async () => {
+    const { MF, Item } = load();
+    const pages = [[...page[0], "Caspar Hallmann og Martin Sorg", "May 2017"]];
+    const r = await recheck(MF, Item, { type: "report", fields: { title: good.title, date: "2017" }, creators: [], pages, answer: { authors: real, title: good.title, institution: "Caspar Hallmann og Martin Sorg", date: "May 2017" } });
+    assert.equal(row(r, "institution"), undefined);
+    assert.deepEqual([row(r, "date").value, row(r, "date").ticked], ["2017-05", true]);
 });

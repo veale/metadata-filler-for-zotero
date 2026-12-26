@@ -88,9 +88,10 @@ MF.Evidence = {
         if (!value || /^(n\/?a|none|null|unknown|not (printed|available|found|specified|stated|given|provided|applicable)|empty|string)\.?$/i.test(value)) return null;
 
         if (field === "language") {
-            let code = value.toLowerCase().slice(0, 2);
-            return /^[a-z]{2}([-_][a-z]{2})?$/i.test(value)
-                ? { status: "check", value: code, note: "Judged from the text" } : no("Not a language code");
+            // Not something printed, so there's nothing to reject it against
+            let code = MF.Language.code(value);
+            if (!code && value.length > 30) return null;
+            return { status: "check", value: code || value, note: code ? "Judged from the text" : "The model's own wording" };
         }
 
         if (field === "date") return this._judgeDate(doc, value);
@@ -100,8 +101,8 @@ MF.Evidence = {
             if (!/^[\p{L}\d][\p{L}\d\-–/ ]{0,11}$/u.test(n)) return no("Not a number");
             let e = n.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
             let labelled = field === "volume"
-                ? new RegExp(`\\b(vol(ume)?|band|tome|jg)\\b\\.?\\s*${e}\\b|\\b${e}\\s*\\(\\s*\\d+[^)]{0,6}\\)`, "i")
-                : new RegExp(`\\b(no|nr|issue|number|heft|iss)\\b\\.?\\s*${e}\\b|\\b\\d+\\s*\\(\\s*${e}\\s*\\)`, "i");
+                ? new RegExp(`(?<!\\p{L})(vol(ume[ns]?|ym)?|band|bind|tom[eo]?|jg|jahrgang|årg(ang|ång)?|deel)\\.?\\s*${e}(?![\\p{L}\\d])|(?<![\\p{L}\\d])${e}\\s*\\(\\s*\\d+[^)]{0,6}\\)`, "iu")
+                : new RegExp(`(?<!\\p{L})(n[ro°º]|núm|num[eé]ro|n[uú]mero|nummer|issue|number|heft|h[æä]fte|iss|fasc)\\.?\\s*${e}(?![\\p{L}\\d])|(?<!\\d)\\d+\\s*\\(\\s*${e}\\s*\\)`, "iu");
             let where = this._matchPattern(doc, labelled);
             if (where) return { status: "found", value: n, where };
             where = this.locate(doc, n);
@@ -132,6 +133,7 @@ MF.Evidence = {
             return no("Doesn't match the text of the document");
         }
 
+        if (/Number$/.test(field) && !/\d/.test(value)) return no("Not a number");
         let where = this.locate(doc, value);
         if (!where && field === "title") {
             let main = value.split(/:\s|\s[–—]\s/)[0];
@@ -162,11 +164,11 @@ MF.Evidence = {
         // Precision the page doesn't support is dropped, not trusted.
         let result = iso, where = printed || year, note;
         if (mo && !printed) {
-            let name = MF.Text.MONTHS[+mo - 1].slice(0, 3) + "[a-z]*\\.?";
-            let day = d && `0?${+d}(?:st|nd|rd|th)?`;
+            let name = MF.Text.monthPattern(+mo), of = "(?:of |de |del )?";
+            let day = d && `(?<!\\d)0?${+d}(?:st|nd|rd|th|er|º|\\.)?`;
             let full = d && this._matchPattern(doc, new RegExp(
-                `\\b${day},? ${name},? ${y}|\\b${name} ${day},? ${y}|\\b${y}-${mo}-${d}\\b`, "i"));
-            let month = this._matchPattern(doc, new RegExp(`\\b${name},? ${y}|\\b${y}-${mo}\\b`, "i"));
+                `${day},? ${of}${name},? ${of}${y}|(?<!\\p{L})${name} ${day},? ${y}|${y}-${mo}-${d}(?!\\d)|(?<!\\d)0?${+d}\\.0?${+mo}\\.${y}`, "iu"));
+            let month = this._matchPattern(doc, new RegExp(`(?<!\\p{L})${name},? ${of}${y}|${y}-${mo}(?!\\d)`, "iu"));
             if (full) where = full;
             else if (month) { result = `${y}-${mo}`; where = month; }
             else { result = y; where = year; }
@@ -180,7 +182,7 @@ MF.Evidence = {
             if (i >= 0) at = i;
         }
         let before = at > 0 ? page.text.slice(Math.max(0, at - 28), at) : "";
-        if (/(accessed|downloaded|retrieved|received|submitted|printed on|last (visited|modified))\W*(on|at|:)?\W*$/i.test(before)) {
+        if (/(accessed|downloaded|retrieved|received|hentet|besøgt|hämtad|abgerufen|consulté|consultado|geraadpleegd|submitted|printed on|last (visited|modified))\W*(on|at|den|am|le|el|op|:)?\W*$/i.test(before)) {
             return { status: "check", value: result, where, note: "This looks like an access or submission date" };
         }
         return { status: "found", value: result, where, note };
@@ -235,10 +237,10 @@ MF.Evidence = {
     // The abstract by its heading, no model needed. Returns text or null.
     abstractByHeading(doc) {
         let text = doc.pages.slice(0, 3).map(p => p.text).join("\n");
-        let start = text.match(/(?:^|\n)[ \t]*(abstract|summary)[ \t]*[:.—–-]?[ \t]*(?:\n|(?=\p{Lu}))/iu);
+        let start = text.match(/(?:^|\n)[ \t]*(abstract|summary|resum[eé]|résumé|resumen|zusammenfassung|sammendrag|sammanfattning|samenvatting)[ \t]*[:.—–-]?[ \t]*(?:\n|(?=\p{Lu}))/iu);
         if (!start) return null;
         let rest = text.slice(start.index + start[0].length);
-        let end = rest.search(/\n[ \t]*(key ?words|index terms|jel\b|ccs concepts|(\d+\.?|I\.)?[ \t]*introduction\b|contents\b|citation:|copyright|©|received:)/i);
+        let end = rest.search(/\n[ \t]*(key ?words|nøgleord|emneord|nyckelord|schl(ü|u)sselw|schlagw|mots[- ]cl|palabras clave|trefwoorden|index terms|jel\b|ccs concepts|(\d+\.?|I\.)?[ \t]*(introduction|indledning|inledning|innledning|einleitung|introducci[oó]n|inleiding)\b|contents\b|citation:|copyright|©|received:)/i);
         if (end < 0) return null;
         let out = MF.Text.tidy(rest.slice(0, end));
         let n = MF.Text.words(out).length;

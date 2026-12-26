@@ -20,6 +20,8 @@ MF.Prefs = {
         denyDataCollection: true,
         lookups: true,
         contactEmail: "",
+        titleCase: "title",         // title | sentence | keep
+        translateTitles: true,
     },
     get(key) {
         let v = Zotero.Prefs.get(this.BRANCH + key);

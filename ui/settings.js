@@ -97,10 +97,13 @@ var SettingsPanel = {
         if (count) hidden.append(`${count} hidden ${count === 1 ? "item" : "items"}`, h("button", { onclick: async (e) => {
             (await MF.State.load()).dismissed = {}; await MF.State.save(); e.target.parentNode.textContent = "Hidden items will show again."; App.scan();
         } }, "Show them again"));
-        return h("section", null, h("h3", null, "Reading"),
+        return h("section", null, h("h3", null, "Titles"),
+            choose("titleCase", "English titles", { title: "Title Case", sentence: "Sentence case", keep: "Leave as they are" }, "Zotero's citation styles can turn sentence case into title case, but not the other way round."),
+            check("translateTitles", "Add an English translation in brackets", "For titles in other languages, when an item is checked. Needs a model."),
+            h("h3", { style: "margin-top:20px" }, "Reading"),
             check("lookups", "Look items up in registries", "Sends identifiers and titles to services such as Crossref, as Add by Identifier does. May open the web page a PDF came from."),
             choose("images", "Send page images to the model", { scans: "Only for scans with no readable text", always: "Always", never: "Never" }, "Costs more. On a Mac, scans are read on-device first, so images are rarely needed."),
-            choose("promptStyle", "Questions", { auto: "Match the model", simple: "Simple, for small models", full: "All at once, for large models" }, "Simple asks for a few fields at a time and leaves less reliable answers unticked."),
+            choose("promptStyle", "Questions", { auto: "Match the model", simple: "Simple, for small models", full: "All at once, for large models" }, "Simple asks for a few fields at a time and leaves less reliable answers unticked. Only models asked all at once can suggest another item type."),
             h("label.field", null, h("span", null, "Contact email for Crossref"), f.contactEmail, h("small", null, "Crossref gives faster service to people who identify themselves. Sent only to Crossref.")),
             hidden);
     },

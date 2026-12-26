@@ -29,7 +29,14 @@ MF.LLM = {
 
     get simple() {
         let style = MF.Prefs.get("promptStyle");
-        return style === "simple" || (style !== "full" && ["apple", "custom"].includes(this.provider));
+        return style === "simple" || (style !== "full" && (["apple", "custom"].includes(this.provider) || this._small(this.model())));
+    },
+
+    // Small models give themselves away by their size, or by a low test score
+    _small(model) {
+        let size = model.match(/(?:^|[-_:/e])(\d+(?:\.\d+)?)b(?![a-z\d])/i);
+        let score = this._openRouter?.models.find(m => m.id === model)?.score;
+        return size ? +size[1] < 20 : score > 0 && score < 15;
     },
 
     // ── The question ─────────────────────────────────────────
@@ -61,13 +68,14 @@ Never guess. The person's locale is en_US.`,
         return out;
     },
 
-    _formFields(fields, types) {
+    _formFields(fields, types, now) {
         let form = fields.map(name => ({
             name, description: MF.Fields.ASK[name],
             kind: name === "authors" || name === "editors" ? "people" : "string",
         }));
         if (types) form.unshift({ name: "itemType", kind: "choice", choices: types,
-            description: "What kind of document this is. Use document if unsure" });
+            description: now ? `What kind of document this is. It is saved as ${now}. Answer ${now} unless the document is clearly another kind`
+                : "What kind of document this is. Use document if unsure" });
         return form;
     },
 
@@ -89,7 +97,7 @@ Never guess. The person's locale is en_US.`,
     },
 
     // Ask for fields. Returns { data, cost } with only the fields asked for.
-    async ask({ doc, fields, types, images = [], signal }) {
+    async ask({ doc, fields, types, typeNow, images = [], signal }) {
         let provider = this.provider, simple = this.simple;
         let groups = [fields];
         if (simple) {
@@ -98,7 +106,7 @@ Never guess. The person's locale is en_US.`,
         }
         let data = {}, cost = 0;
         for (let [i, group] of groups.entries()) {
-            let form = this._formFields(group, i === 0 ? types : null);
+            let form = this._formFields(group, i === 0 ? types : null, typeNow);
             if (!form.length) continue;
             let request = {
                 instructions: simple ? this.INSTRUCTIONS_SIMPLE : this.INSTRUCTIONS,
@@ -107,13 +115,29 @@ Never guess. The person's locale is en_US.`,
                     : "Fill in the form from the document above. Leave blank anything that isn't printed.",
                 form, images,
             };
-            let answer = provider === "apple" ? await this._apple(request, signal)
-                : provider === "anthropic" ? await this._anthropic(request, signal)
-                    : await this._chat(provider, request, signal);
+            let answer = await this._send(provider, request, signal);
             cost += answer.cost || 0;
             for (let f of form) if (answer.data[f.name] !== undefined) data[f.name] = answer.data[f.name];
         }
         return { data, cost, simple };
+    },
+
+    _send(provider, request, signal) {
+        return provider === "apple" ? this._apple(request, signal)
+            : provider === "anthropic" ? this._anthropic(request, signal) : this._chat(provider, request, signal);
+    },
+
+    // An English translation of a title, or "" if there isn't a usable one.
+    async translateTitle(title, signal) {
+        let { data, cost = 0 } = await this._send(this.provider, {
+            instructions: "You translate the titles of publications into English. Keep the names of people, places, laws and organisations accurate. Add nothing that is not in the title.",
+            document: title,
+            question: "Translate this title into English.", images: [],
+            form: [{ name: "translation", kind: "string", description: "The title in English. Empty if it is already in English" }],
+        }, signal);
+        let t = MF.Text.tidy(data.translation).replace(/^["'“‘[]+|["'”’\].]+$/g, "");
+        if (!t || t.length > title.length * 3 + 40 || /https?:|[[\]]/.test(t) || MF.Text.squash(t) === MF.Text.squash(title)) t = "";
+        return { translation: t, cost };
     },
 
     async _apple({ instructions, document, question, form }, signal) {

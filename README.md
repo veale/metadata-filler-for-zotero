@@ -14,7 +14,7 @@ If you are using version 1.3.7 or earlier you will need to install version 2 by 
 
 Choose Fix Metadata from the Tools menu, or right-click some items or a collection. The plugin opens in a Zotero tab with a list of items on the left, ordered roughly by how much they need attention. When you check an item, or a batch of up to 25, the changes it suggests appear in the middle and the PDF appears on the right. Clicking the label beside a value, such as "On page 1", shows where that value is printed.
 
-You can edit any of the suggestions and choose which ones to apply. The most recent change, or batch of changes, can be undone from the top of the tab. If you don't want to be shown an item again you can hide it, and hidden items can be restored from the settings, which you open by clicking the name of the current model in the top right corner.
+You can edit any of the suggestions and choose which ones to apply. If nothing was suggested for one of the main fields, such as the creators or publisher, it is listed underneath so that you can type it in. Creators go one to a line, as either "Surname, First name" or "First name Surname". The most recent change, or batch of changes, can be undone from the top of the tab. If you don't want to be shown an item again you can hide it, and hidden items can be restored from the settings, which you open by clicking the name of the current model in the top right corner.
 
 The list is put together on your own computer without using a model or the internet. The plugin looks for PDFs that have no parent item, titles that are really file names, creators that are placeholders or garbled, dates without a year, items that seem to have the wrong type, and gaps in the fields that matter for that type of item. Items you have added recently, annotated or written notes on are moved up the list. Smaller gaps, such as a missing page range, are left out of the main list but can be found using the filters above it. There is also a filter for small corrections that can be made without looking anything up, such as removing stray HTML codes from a title.
 
@@ -24,7 +24,17 @@ The plugin first looks for a DOI, arXiv ID or ISBN in the item or the PDF and lo
 
 If there are still important gaps and you have chosen a model, the model is asked to copy the missing details from the text of the first few pages. Language models, and smaller ones in particular, will sometimes make up plausible details, so the plugin searches the PDF for each answer and rejects names, numbers and titles that are not printed there. If a model gives a full date but only the year is printed, only the year is kept. Models are never asked for URLs, DOIs, ISBNs or ISSNs.
 
+The plugin also questions what is already in the item, since imported details are often wrong. If none of the existing creators appear in the PDF, or some of the authors are missing, the correct ones are suggested as a replacement and ticked in advance. The same goes for a title or year that isn't printed in the PDF. Small models only make suggestions here, and nothing of theirs is ticked over an existing value. If neither the title nor the creators appear, the wrong PDF may be attached, so you are warned and nothing taken from it is ticked in advance.
+
 Each suggestion has a label showing where it came from. "Verified" means that it comes from a matched record, "On page 1" that it was found in the PDF, "From the file" that it was recorded with the file when it was saved or published, and "Tidy-up" that it was worked out from the item's own data. These are ticked in advance if the field is empty or its current value is clearly wrong. Anything less certain is labelled "Please check" and is left for you to tick. This includes everything read by a model from an image of a scanned page, since there is no text to compare it with.
+
+A model can also suggest that an item should be a different type, for example a report that was imported as a web page. This is limited to more capable models, so it doesn't apply to Apple Intelligence or, unless you change the setting, to small or local models. The change is only ticked in advance if no existing details would be lost by making it.
+
+### Titles
+
+English titles are put into title case when an item is checked. You can choose sentence case in the settings instead, or have titles left as they are. Zotero's citation styles can turn sentence case into title case but not the reverse, so sentence case is the more flexible choice if you cite in several styles.
+
+If a title is in another language it is left as printed and an English translation is added after it in square brackets. The translation comes from the model you have chosen, so it is worth a glance before you apply it. This can also be turned off.
 
 ### PDFs saved without metadata
 
@@ -52,7 +62,7 @@ API keys are encrypted using your computer's key store. Keys saved by version 1 
 
 `npm test` runs the tests, which don't need Zotero. `npm run build` writes the `.xpi` and `update.json` to `dist/`. On an Apple silicon Mac with the macOS 26 SDK, this also builds the small Swift program in `native/` that provides Apple Intelligence and text recognition. Builds made on other systems leave it out.
 
-The main code is in `src/` and the interface is in `ui/`. To publish a release, set the version in `manifest.json` and push a tag that matches it, such as `v2.0.0`. GitHub Actions will then run the tests, build the plugin and create the release.
+The main code is in `src/` and the interface is in `ui/`. To publish a release, set the version in `manifest.json` and push a tag that matches it, such as `v2.1.0`. GitHub Actions will then run the tests, build the plugin and create the release.
 
 ## Licence
 

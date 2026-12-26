@@ -1,7 +1,7 @@
 {
     "manifest_version": 2,
     "name": "Metadata Filler for Zotero",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "Finds items with missing or wrong metadata and fixes them from registries and the PDF itself, with every value checked against the page.",
     "author": "Michael Veale",
     "homepage_url": "https://github.com/veale/metadata-filler-for-zotero",

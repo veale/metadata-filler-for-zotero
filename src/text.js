@@ -49,8 +49,28 @@ MF.Text = {
         return short.length >= 20 && long.startsWith(short);
     },
 
-    MONTHS: ["january", "february", "march", "april", "may", "june", "july", "august", "september",
-        "october", "november", "december"],
+    // Month names in the languages of most PDFs, as { word: number }
+    _months() {
+        if (this._monthMap) return this._monthMap;
+        let map = new Map();
+        for (let locale of ["en", "da", "sv", "nb", "de", "nl", "fr", "es", "it", "pt", "pl", "cs", "fi", "ro", "hu", "tr", "ca", "et", "is"]) {
+            for (let options of [{ month: "long" }, { month: "long", day: "numeric" }, { month: "short" }]) {
+                let format = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" });
+                for (let n = 0; n < 12; n++) {
+                    let word = format.formatToParts(Date.UTC(2021, n, 15)).find(p => p.type === "month")?.value.toLowerCase().replace(/\.$/, "");
+                    if (word && /^\p{L}{3,}$/u.test(word) && !map.has(word)) map.set(word, n + 1);
+                }
+            }
+        }
+        map.set("sept", 9);
+        return this._monthMap = map;
+    },
+
+    // A pattern for any month's name, or for one month
+    monthPattern(number) {
+        let words = [...this._months()].filter(([, n]) => !number || n === number).map(([w]) => w).sort((a, b) => b.length - a.length);
+        return `(?:${words.join("|")})\\.?(?!\\p{L})`;
+    },
 
     // Parse a printed date into ISO form, keeping only the precision it has.
     // Ambiguous numeric dates (03/04/2021) keep just the year.
@@ -64,29 +84,30 @@ MF.Text = {
             if (!d) return `${y}-${pad(mo)}`;
             return d <= new Date(y, mo, 0).getDate() ? `${y}-${pad(mo)}-${pad(d)}` : null;
         };
-        const YEAR = "(1[4-9]\\d\\d|20\\d\\d)";
-        if ((m = s.match(new RegExp(`\\b${YEAR}-(\\d{1,2})(?:-(\\d{1,2}))?\\b`)))) {
+        const YEAR = "(1[4-9]\\d\\d|20\\d\\d)(?!\\d)", START = "(?<![\\p{L}\\d])", OF = "(?:of |de |del )?";
+        const DAY = "(\\d{1,2})(?:st|nd|rd|th|er|º|\\.)?", MONTH = `(${this.monthPattern()})`;
+        const find = pattern => s.match(new RegExp(pattern, "iu"));
+        const number = name => this._months().get(name.toLowerCase().replace(/\.$/, ""));
+        if ((m = find(`${START}${YEAR}-(\\d{1,2})(?:-(\\d{1,2}))?(?!\\d)`))) {
             let iso = ok(m[1], m[2], m[3] || 0);
             if (iso) return iso;
         }
-        const month = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
-        const monthNumber = name => this.MONTHS.findIndex(x => x.startsWith(name.toLowerCase())) + 1;
-        if ((m = s.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?(?: of)? ${month},? ${YEAR}\\b`, "i")))) {
-            let iso = ok(m[3], monthNumber(m[2]), m[1]);
+        if ((m = find(`${START}${DAY} ?${OF}${MONTH},? ${OF}${YEAR}`))) {
+            let iso = ok(m[3], number(m[2]), m[1]);
             if (iso) return iso;
         }
-        if ((m = s.match(new RegExp(`\\b${month} (\\d{1,2})(?:st|nd|rd|th)?,? ${YEAR}\\b`, "i")))) {
-            let iso = ok(m[3], monthNumber(m[1]), m[2]);
+        if ((m = find(`${START}${MONTH} ${DAY},? ${YEAR}`))) {
+            let iso = ok(m[3], number(m[1]), m[2]);
             if (iso) return iso;
         }
-        if ((m = s.match(new RegExp(`\\b${month},?\\s?${YEAR}\\b`, "i")))) return ok(m[2], monthNumber(m[1]), 0);
-        if ((m = s.match(new RegExp(`\\b(\\d{1,2})[./](\\d{1,2})[./]${YEAR}\\b`)))) {
-            if (+m[1] > 12) return ok(m[3], m[2], m[1]) || m[3];
-            if (+m[2] > 12) return ok(m[3], m[1], m[2]) || m[3];
-            if (m[1] === m[2]) return ok(m[3], m[1], m[2]) || m[3];
-            return m[3];
+        if ((m = find(`${START}${MONTH},?\\s?${OF}${YEAR}`))) return ok(m[2], number(m[1]), 0);
+        if ((m = find(`${START}(\\d{1,2})([./])(\\d{1,2})\\2${YEAR}`))) {
+            // Dates written with full stops put the day first
+            if (m[2] === "." || +m[1] > 12 || m[1] === m[3]) return ok(m[4], m[3], m[1]) || m[4];
+            if (+m[3] > 12) return ok(m[4], m[1], m[3]) || m[4];
+            return m[4];
         }
-        if ((m = s.match(new RegExp(`(?:^|\\D)${YEAR}(?!\\d)`)))) return m[1];
+        if ((m = find(`(?:^|\\D)${YEAR}`))) return m[1];
         return null;
     },
 

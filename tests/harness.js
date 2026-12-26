@@ -32,10 +32,11 @@ function load(prefs = {}) {
         CreatorTypes: { getID: c => id(CREATORS, c), getName: n => CREATORS[n - 1], getPrimaryIDForType: () => 1, isValidForItemType: () => true, getLocalizedString: c => c },
         Date: { strToDate: s => ({ year: (String(s).match(/\b\d{4}\b/) || [])[0] }) },
         Items: { get: () => [] },
+        Utilities: { capitalizeTitle: t => t.replace(/(^|[ :])(\p{Ll})(?=\p{L}{3})/gu, (m, a, b) => a + b.toUpperCase()), sentenceCase: t => t[0] + t.slice(1).toLowerCase() },
     };
     const MF = { version: "test" };
     const scope = vm.createContext({ MF, Zotero, console, setTimeout, clearTimeout, URL, URLSearchParams, AbortController, AbortSignal });
-    for (const name of ["core", "text", "fields", "evidence", "source", "lookup", "llm", "health", "engine"]) {
+    for (const name of ["core", "text", "language", "fields", "evidence", "source", "lookup", "llm", "health", "engine"]) {
         vm.runInContext(fs.readFileSync(path.join(__dirname, "../src", name + ".js"), "utf8"), scope, { filename: name + ".js" });
     }
     const values = { provider: "openrouter", "model.openrouter": "test/model", promptStyle: "auto", lookups: true, denyDataCollection: true, images: "scans", customURL: "http://localhost:1/v1", ...prefs };
@@ -49,6 +50,7 @@ function load(prefs = {}) {
         getAttachments() { return []; }
         getField(f) { return this.f[f] || ""; }
         getCreators() { return this.c; }
+        getUsedFields() { return Object.keys(this.f).filter(f => this.f[f]); }
     }
     return { MF, Zotero, Item };
 }
