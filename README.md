@@ -1,87 +1,59 @@
 # Metadata Filler for Zotero
 
-Finds items in your Zotero library with missing or wrong metadata, and fixes them from registries and from the PDFs themselves. You see every change next to the page it came from before anything is saved.
+This is a plugin for Zotero 11 that looks through your library for items with missing or incorrect metadata and helps you to correct them. It takes details from registries such as Crossref where it can, and otherwise from the PDF itself, optionally using a language model to read the first few pages. Proposed changes are shown beside the relevant page of the PDF, and nothing is saved to your library until you apply it.
 
-Requires Zotero 11. This is an independent plugin and is not affiliated with Zotero.
+The plugin is independent and is not affiliated with Zotero.
 
-## Install
+## Installation
 
-1. Download the `.xpi` file from the [latest release](https://github.com/veale/metadata-filler-for-zotero/releases/latest). In Firefox, right-click it and choose **Save Link As**, or Firefox will try to install it itself.
-2. In Zotero, open **Tools → Plugins**, click the gear icon and choose **Install Plugin From File**.
+Download the `.xpi` file from the [latest release](https://github.com/veale/metadata-filler-for-zotero/releases/latest). If you use Firefox, right-click the link and choose Save Link As, because Firefox will otherwise try to install the file as a browser extension. Then open Tools → Plugins in Zotero, click the gear icon and choose Install Plugin From File.
 
-If you have version 1.3.7 or earlier, install 2.0 this way too. The old versions looked for updates at an address that doesn't exist, so they can't update themselves.
+If you are using version 1.3.7 or earlier you will need to install version 2 by hand in the same way, as those versions checked for updates at an address that does not exist.
 
-## Use
+## Using the plugin
 
-Choose **Tools → Fix Metadata**. The plugin opens in a tab and lists the items most worth fixing. You can also right-click items or a collection.
+Choose Fix Metadata from the Tools menu, or right-click some items or a collection. The plugin opens in a Zotero tab with a list of items on the left, ordered roughly by how much they need attention. When you check an item, or a batch of up to 25, the changes it suggests appear in the middle and the PDF appears on the right. Clicking the label beside a value, such as "On page 1", shows where that value is printed.
 
-- **Check** an item, or the top 25, to see proposed changes.
-- Click a label such as **On page 1** to see the words highlighted on the page.
-- Edit, tick or untick anything, then **Apply**. **Undo last change** puts things back.
-- With the list focused, the arrow keys (or J and K) move between items, and Return checks or applies.
+You can edit any of the suggestions and choose which ones to apply. The most recent change, or batch of changes, can be undone from the top of the tab. If you don't want to be shown an item again you can hide it, and hidden items can be restored from the settings, which you open by clicking the name of the current model in the top right corner.
 
-## How it finds items
+The list is put together on your own computer without using a model or the internet. The plugin looks for PDFs that have no parent item, titles that are really file names, creators that are placeholders or garbled, dates without a year, items that seem to have the wrong type, and gaps in the fields that matter for that type of item. Items you have added recently, annotated or written notes on are moved up the list. Smaller gaps, such as a missing page range, are left out of the main list but can be found using the filters above it. There is also a filter for small corrections that can be made without looking anything up, such as removing stray HTML codes from a title.
 
-The list is made on your computer, without a model or the network. It looks for PDFs with no parent item, file names used as titles, placeholder or garbled creators, dates with no year, likely wrong item types, and missing fields that matter for that type. Worse problems come first, and recent, annotated or noted items are moved up. Small gaps, such as a missing page range, stay under their own filters.
+## Where the metadata comes from
 
-## How it decides what to believe
+The plugin first looks for a DOI, arXiv ID or ISBN in the item or the PDF and looks it up in the same way as Zotero's Add Item by Identifier. If that doesn't produce a record it tries the web page that the PDF came from, where this is known, and then searches Crossref for the title. PDFs often contain the DOIs of other works, so a record is only used if its title, and in most cases an author, can be matched to the PDF or to what is already in the item. You will also be told if the DOI already saved in an item belongs to a different work.
 
-Language models invent plausible details, so an answer is never used just because a model gave it.
+If there are still important gaps and you have chosen a model, the model is asked to copy the missing details from the text of the first few pages. Language models, and smaller ones in particular, will sometimes make up plausible details, so the plugin searches the PDF for each answer and rejects names, numbers and titles that are not printed there. If a model gives a full date but only the year is printed, only the year is kept. Models are never asked for URLs, DOIs, ISBNs or ISSNs.
 
-1. **Registries first.** A DOI, arXiv ID or ISBN from the item or PDF is looked up as **Add by Identifier** does. The address a PDF was downloaded from is used too, when the PDF, Zotero's attachment or macOS records one. If none of these work, the title is searched in Crossref. A record is used only if its title, and normally an author, match the PDF or item.
-2. **A model fills the gaps.** It is asked to copy what is printed, using a fixed form. Small models get simpler questions, a few fields at a time.
-3. **Every answer is looked for in the PDF.** Names, numbers and titles that aren't printed there are rejected. A date is cut back to the part that is printed.
+Each suggestion has a label showing where it came from. "Verified" means that it comes from a matched record, "On page 1" that it was found in the PDF, "From the file" that it was recorded with the file when it was saved or published, and "Tidy-up" that it was worked out from the item's own data. These are ticked in advance if the field is empty or its current value is clearly wrong. Anything less certain is labelled "Please check" and is left for you to tick. This includes everything read by a model from an image of a scanned page, since there is no text to compare it with.
 
-Models are never asked for URLs, DOIs, ISBNs or ISSNs. Those come only from the item, the PDF or a registry.
+### PDFs saved without metadata
 
-| Label | Meaning | Ticked for you |
-|---|---|---|
-| Verified | From a registry record matched to this PDF or item | Yes, if the field is empty or clearly wrong |
-| On page *n* | A model's answer, found in the PDF | Yes, if the field is empty or clearly wrong |
-| From the file | The address or DOI recorded in the PDF, or by Zotero or macOS when it was saved | Yes, for new items |
-| Tidy-up | Follows from the item's own data | Yes |
-| Please check | Plausible, but not certain | Never |
+When the Zotero Connector saves a PDF without any metadata, Zotero still keeps the address it was saved from. Some publishers also put an address inside the PDF, and macOS keeps its own record of where files were downloaded from. Zotero normally loses the macOS record when it copies a file into its storage, so the plugin puts it back.
 
-If a scanned PDF has no readable text and only a page image could be sent to a model, its answers can't be checked this way. They are all marked **Please check**.
+The plugin looks for a DOI or arXiv ID in these addresses. For many repositories, journals and conference proceedings it can also work out the address of the page describing the PDF and take the metadata from there. If it can't find a record, it will still suggest the address for the new item's URL field. For PDFs saved with the Connector, it will also suggest the day the PDF was saved as the access date.
 
-## Models
+## Choosing a model
 
-A model is optional. Without one, registries and tidy-ups still work.
+You don't need a model to use the plugin, and many published articles can be dealt with using registries alone. A model is more useful for things like reports, which are often not registered anywhere.
 
-- **Apple Intelligence**: free, and nothing leaves your Mac. Needs Apple silicon, macOS 26 and Apple Intelligence turned on. The helper is included, so there is nothing to build. It is good at titles, authors and dates, and weaker at publishers.
-- **OpenRouter**: one key for many models. Settings lists those that can fill in the form, with an estimated price per 100 PDFs, and marks the best value.
-- **OpenAI, Anthropic or Google Gemini**, with your own key.
-- **Local or other server**: LM Studio, Ollama, or anything else that speaks the OpenAI format.
+On a Mac with Apple silicon and macOS 26 you can use Apple Intelligence, provided it is turned on in System Settings. It is free and runs on your computer. It copes well with titles, authors and dates but is less reliable for publishers and institutions, so its answers for those are always left for you to check. The plugin also uses the Mac's built-in text recognition to read scanned PDFs, whichever model you choose.
 
-On a Mac with macOS 26, scanned PDFs are read on-device with Apple's text recognition.
+You can also use OpenRouter, OpenAI, Anthropic or Google Gemini with your own API key. For OpenRouter, the settings list the models that are able to do the job, with an estimate of what each would cost for a hundred PDFs. Many of them come to a few cents or less. Models running in LM Studio, Ollama or another server that uses the OpenAI format will work too.
 
 ## Privacy
 
-- Registry lookups send identifiers and titles to services such as Crossref, and may open the web page a PDF came from. You can turn them off.
-- Addresses that look private or temporary, such as webmail, cloud drives, library proxies and links with access tokens, are never opened or saved.
-- A cloud model receives text from the PDF's first few pages. Page images are sent only for scans with no readable text, unless you change that in Settings.
-- With OpenRouter, the default is to use only hosts that don't keep or train on what you send.
-- On a Mac, the plugin keeps macOS's record of where a PDF was downloaded from when you add the file to Zotero. The record stays on your Mac and isn't synced.
-- API keys are encrypted with your computer's key store. Keys saved by version 1 are moved there and the plain-text copies are removed.
+Looking items up sends identifiers and titles to services such as Crossref, and may involve opening the web page a PDF came from. This can be turned off in the settings. The plugin won't open or save addresses that appear to be private or temporary, such as links to webmail, cloud storage or a library proxy, although it may look up a DOI that it finds in one.
 
-## Build
+If you use a cloud model, text from the first few pages of the PDF is sent to that provider. Images of pages are only sent for scans that have no readable text, unless you change this. When using OpenRouter, the plugin asks for your text to go only to hosts that don't store it or use it for training, which is also a setting you can change.
 
-```bash
-npm test
-npm run build    # writes the .xpi and update.json to dist/
-```
+API keys are encrypted using your computer's key store. Keys saved by version 1 were kept as plain text, and are moved across and removed from their old location when you upgrade. The macOS download record stays on your computer and is not synced.
 
-The Mac helper in `native/` is built when you run this on an Apple silicon Mac with the macOS 26 SDK. Elsewhere the build leaves it out.
+## Development
 
-To release, set the version in `manifest.json` and push a matching tag, such as `v2.0.0`. GitHub Actions runs the tests, builds the plugin and publishes the release.
+`npm test` runs the tests, which don't need Zotero. `npm run build` writes the `.xpi` and `update.json` to `dist/`. On an Apple silicon Mac with the macOS 26 SDK, this also builds the small Swift program in `native/` that provides Apple Intelligence and text recognition. Builds made on other systems leave it out.
 
-| Folder | Contents |
-|---|---|
-| `src/` | Finding, reading, looking up, checking and applying |
-| `ui/` | The tab and its settings |
-| `native/` | The Swift helper for Apple Intelligence and text recognition |
-| `tests/` | Tests that run in Node without Zotero |
+The main code is in `src/` and the interface is in `ui/`. To publish a release, set the version in `manifest.json` and push a tag that matches it, such as `v2.0.0`. GitHub Actions will then run the tests, build the plugin and create the release.
 
-## License
+## Licence
 
 MIT
