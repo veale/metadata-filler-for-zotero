@@ -4,6 +4,12 @@ This is a plugin for Zotero 11 that looks through your library for items with mi
 
 The plugin is independent and is not affiliated with Zotero.
 
+If you have a recent Mac, this plugin can work entirely offline using the built-in local models (with some lesser functionality). You can also connect it to more powerful local models (eg ones you run using Ollama) or any API. Before using any model it also checks DOI and ISBN databases if it finds one Zotero has missed to avoid unnecessary AI use. Please check all outputs, this is designed to save you time typing (especially long author lists!) and will not always get everything right first time. (you can add a follow up prompt though to encourage it).
+
+## Screenshots
+<img width="500" height="297" alt="screenshot1" src="https://github.com/user-attachments/assets/5ddb2b79-f4a5-42f7-95c6-46ddd9862e76" />
+<img width="450" height="484" alt="screenshot2" src="https://github.com/user-attachments/assets/2916cdb7-d93b-4d8a-9afd-ff6a01ca9bbf" />
+
 ## Installation
 
 Download the `.xpi` file from the [latest release](https://github.com/veale/metadata-filler-for-zotero/releases/latest). If you use Firefox, right-click the link and choose Save Link As, because Firefox will otherwise try to install the file as a browser extension. Then open Tools → Plugins in Zotero, click the gear icon and choose Install Plugin From File.
