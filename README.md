@@ -1,6 +1,6 @@
 # Metadata Filler for Zotero
 
-This is a plugin for Zotero 11 that looks through your library for items with missing or incorrect metadata and helps you to correct them. It takes details from registries such as Crossref where it can, and otherwise from the PDF itself, optionally using a language model to read the first few pages. Proposed changes are shown beside the relevant page of the PDF, and nothing is saved to your library until you apply it.
+This is a plugin for Zotero 11 that looks through your library for items with missing or incorrect metadata and helps you to correct them. It takes details from registries such as Crossref where it can, and otherwise from the PDF itself, optionally using a language model to read the first few pages. Proposed changes are shown beside the relevant page of the PDF. Nothing is saved to your library until applied explicitly.
 
 The plugin is independent and is not affiliated with Zotero.
 
