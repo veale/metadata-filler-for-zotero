@@ -48,7 +48,7 @@ MF.Apple = {
             let data;
             try { data = JSON.parse(out); }
             catch (e) { throw new Error("The Mac helper stopped unexpectedly"); }
-            if (data.error) throw Object.assign(new Error(data.error), { code: data.code });
+            if (data.error) throw Object.assign(new Error(data.error), data);
             return data;
         }
         finally {

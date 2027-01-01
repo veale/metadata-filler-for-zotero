@@ -14,7 +14,7 @@ If you are using version 1.3.7 or earlier you will need to install version 2 by 
 
 Choose Fix Metadata from the Tools menu, or right-click some items or a collection. The plugin opens in a Zotero tab with a list of items on the left, ordered roughly by how much they need attention. When you check an item, or a batch of up to 25, the changes it suggests appear in the middle and the PDF appears on the right. Clicking the label beside a value, such as "On page 1", shows where that value is printed.
 
-You can edit any of the suggestions and choose which ones to apply. If nothing was suggested for one of the main fields, such as the creators or publisher, it is listed underneath so that you can type it in. Creators go one to a line, as either "Surname, First name" or "First name Surname". The most recent change, or batch of changes, can be undone from the top of the tab. If you don't want to be shown an item again you can hide it, and hidden items can be restored from the settings, which you open by clicking the name of the current model in the top right corner.
+You can edit any of the suggestions and choose which ones to apply. If nothing was suggested for one of the main fields, such as the creators or publisher, it is listed underneath so that you can type it in. Enter one creator per line. Use `Surname, Given names` for a person or double quotes around a single-field name such as `"Smith, Jones & Co."`. The most recent change, or batch of changes, can be undone from the top of the tab. If you don't want to be shown an item again you can hide it, and hidden items can be restored from the settings, which you open by clicking the name of the current model in the top right corner.
 
 The list is put together on your own computer without using a model or the internet. The plugin looks for PDFs that have no parent item, titles that are really file names, creators that are placeholders or garbled, dates without a year, items that seem to have the wrong type, and gaps in the fields that matter for that type of item. Items you have added recently, annotated or written notes on are moved up the list. Smaller gaps, such as a missing page range, are left out of the main list but can be found using the filters above it. There is also a filter for small corrections that can be made without looking anything up, such as removing stray HTML codes from a title.
 
@@ -26,15 +26,21 @@ If there are still important gaps and you have chosen a model, the model is aske
 
 The plugin also questions what is already in the item, since imported details are often wrong. If none of the existing creators appear in the PDF, or some of the authors are missing, the correct ones are suggested as a replacement and ticked in advance. The same goes for a title or year that isn't printed in the PDF. Small models only make suggestions here, and nothing of theirs is ticked over an existing value. If neither the title nor the creators appear, the wrong PDF may be attached, so you are warned and nothing taken from it is ticked in advance.
 
-Each suggestion has a label showing where it came from. "Verified" means that it comes from a matched record, "On page 1" that it was found in the PDF, "From the file" that it was recorded with the file when it was saved or published, and "Tidy-up" that it was worked out from the item's own data. These are ticked in advance if the field is empty or its current value is clearly wrong. Anything less certain is labelled "Please check" and is left for you to tick. This includes everything read by a model from an image of a scanned page, since there is no text to compare it with.
+Each suggestion has a label showing where it came from. "Verified" means that it comes from a matched record, "On page 1" that it was found in the PDF, "File Metadata" that it was recorded with the file when it was saved or published, and "Tidy-up" that it was worked out from the item's own data. These are ticked in advance if the field is empty or its current value is clearly wrong. Anything less certain is labelled "Please check" and is left for you to tick. This includes everything read by a model from an image of a scanned page, since there is no text to compare it with.
 
 A model can also suggest that an item should be a different type, for example a report that was imported as a web page. This is limited to more capable models, so it doesn't apply to Apple Intelligence or, unless you change the setting, to small or local models. The change is only ticked in advance if no existing details would be lost by making it.
 
+### Model conversation
+
+Below the suggestions, **Model conversation** shows each model request and response for the item. Expand a request to see its instructions, prompt, page text, and any page images. Page counts reflect the text and images actually included. The request also shows which pages were OCR’d and where text was truncated. The conversation stays in the open plugin tab.
+
+Use the reply box to guide another check, or leave it blank for a fresh run. You can choose another configured provider or use **List models** to pick a model it currently offers. Each retry can read up to the first 12 pages. **Send page images** attaches the selected pages when the model supports images. **Re-OCR pages from scratch** renders the selected pages and uses fresh text recognition in place of their existing text layer. The retry control shows which local OCR engine is available.
+
 ### Titles
 
-English titles are put into title case when an item is checked. You can choose sentence case in the settings instead, or have titles left as they are. Zotero's citation styles can turn sentence case into title case but not the reverse, so sentence case is the more flexible choice if you cite in several styles.
+Models are instructed to preserve sensible casing and convert all-capitals titles. English titles are put into title case when an item is checked. You can choose sentence case in the settings instead, or have titles left as they are. Zotero's citation styles can turn sentence case into title case but not the reverse, so sentence case is the more flexible choice if you cite in several styles.
 
-If a title is in another language it is left as printed and an English translation is added after it in square brackets. The translation comes from the model you have chosen, so it is worth a glance before you apply it. This can also be turned off.
+If a title is in another language, an English translation is added after it in square brackets. The translation comes from the model you have chosen, so it is worth a glance before you apply it. This can also be turned off.
 
 ### PDFs saved without metadata
 
@@ -46,9 +52,20 @@ The plugin looks for a DOI or arXiv ID in these addresses. For many repositories
 
 You don't need a model to use the plugin, and many published articles can be dealt with using registries alone. A model is more useful for things like reports, which are often not registered anywhere.
 
-On a Mac with Apple silicon and macOS 26 you can use Apple Intelligence, provided it is turned on in System Settings. It is free and runs on your computer. It copes well with titles, authors and dates but is less reliable for publishers and institutions, so its answers for those are always left for you to check. The plugin also uses the Mac's built-in text recognition to read scanned PDFs, whichever model you choose.
+On a Mac with Apple silicon and macOS 26 you can use Apple Intelligence, provided it is turned on in System Settings. It is free and runs on your computer. It copes well with titles, authors and dates but is less reliable for publishers and institutions, so its answers for those are always left for you to check.
 
 You can also use OpenRouter, OpenAI, Anthropic or Google Gemini with your own API key. For OpenRouter, the settings list the models that are able to do the job, with an estimate of what each would cost for a hundred PDFs. Many of them come to a few cents or less. Models running in LM Studio, Ollama or another server that uses the OpenAI format will work too.
+
+## Platform support
+
+| Feature | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Registry lookups, PDF text layers, model conversations, cloud and compatible local models | Yes | Yes | Yes |
+| Page images and image-based metadata extraction | Image-capable model | Image-capable model | Image-capable model |
+| Apple Intelligence | — | — | Apple silicon, macOS 26+, Apple Intelligence enabled |
+| Local OCR for scans and fresh OCR retries | Tesseract | Tesseract | Bundled Apple Vision on Apple silicon with macOS 26+, or Tesseract |
+
+Tesseract is a separate installation. The plugin checks Zotero's executable search path and common install locations on Windows and macOS. In **Settings → Local OCR**, enter the full executable path if it is elsewhere, or to select Tesseract on a Mac that also supports Apple Vision. Tesseract defaults to English (`eng`). Install the language data you need and enter codes such as `fra` or `eng+fra` in the same settings section.
 
 ## Privacy
 

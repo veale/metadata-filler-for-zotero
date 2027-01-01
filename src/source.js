@@ -12,11 +12,11 @@ MF.Source = {
             url = String(url || "").trim();
             if (/^(https?:\/\/|www\.)\S+$/i.test(url) && !out.some(s => s.url === url)) out.push({ url: url.replace(/^www\./i, "https://www."), via });
         };
-        add(attachment.getField("url"), "Zotero's record of the attachment");
-        for (let url of doc?.embedded.urls || []) add(url, "the PDF's own metadata");
+        add(attachment.getField("url"), "Attachment Metadata");
+        for (let url of doc?.embedded.urls || []) add(url, "Embedded PDF Metadata");
         if (Zotero.isMac) {
             let path = await attachment.getFilePathAsync();
-            for (let url of path ? await this.whereFroms(path) : []) add(url, "the Mac's record of the download");
+            for (let url of path ? await this.whereFroms(path) : []) add(url, "macOS Download Metadata");
         }
         return out;
     },

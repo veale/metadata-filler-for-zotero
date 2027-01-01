@@ -16,6 +16,8 @@ MF.Prefs = {
         "model.custom": "",
         customURL: "http://localhost:1234/v1",
         promptStyle: "auto",        // auto | simple | full
+        tesseractPath: "",
+        tesseractLanguages: "eng",
         images: "scans",            // never | scans | always
         denyDataCollection: true,
         lookups: true,

@@ -207,7 +207,7 @@ MF.Text = {
         if (/\bet\.? al\b/i.test(name)) return "contains “et al.”";
         if (/\d{2,}/.test(name) && !/\d(st|nd|rd|th)\b/i.test(name) && creator.firstName) return "contains numbers";
         if (/\uFFFD|â€|Ã[\u0080-\u00bf©¨¤¼¶]/.test(name)) return "has garbled characters";
-        if (/;/.test(name)) return "holds several names";
+        if (creator.fieldMode !== 1 && /;/.test(name)) return "holds several names";
         return null;
     },
 };

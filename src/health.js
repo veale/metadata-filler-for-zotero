@@ -110,7 +110,7 @@ MF.Health = {
                 let url = get("url"), extra = get("extra");
                 let found = /doi\.org\//i.test(url) ? T.cleanDOI(decodeURIComponentSafe(url)) : null;
                 found ||= T.cleanDOI((extra.match(/^\s*doi:\s*(.+)$/im) || [])[1]);
-                if (found) fixes.push({ field: "DOI", value: found, note: "Taken from this item's own URL or Extra field" });
+                if (found) fixes.push({ field: "DOI", value: found, note: "Source: Item URL or Extra Field" });
             }
         }
         return fixes;

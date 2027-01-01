@@ -36,7 +36,7 @@ function load(prefs = {}) {
     };
     const MF = { version: "test" };
     const scope = vm.createContext({ MF, Zotero, console, setTimeout, clearTimeout, URL, URLSearchParams, AbortController, AbortSignal });
-    for (const name of ["core", "text", "language", "fields", "evidence", "source", "lookup", "llm", "health", "engine"]) {
+    for (const name of ["core", "text", "language", "fields", "evidence", "ocr", "pdf", "source", "lookup", "llm", "health", "engine"]) {
         vm.runInContext(fs.readFileSync(path.join(__dirname, "../src", name + ".js"), "utf8"), scope, { filename: name + ".js" });
     }
     const values = { provider: "openrouter", "model.openrouter": "test/model", promptStyle: "auto", lookups: true, denyDataCollection: true, images: "scans", customURL: "http://localhost:1/v1", ...prefs };

@@ -150,3 +150,24 @@ dialog h3 { font-size: 13px; font-weight: 650; margin-bottom: 8px; }
 @media (max-width: 960px) { main { grid-template-columns: 220px minmax(0, 1fr) 34%; } }
 @media (max-width: 760px) { main { grid-template-columns: 200px minmax(0, 1fr); } #page { display: none; } }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+
+/* Model conversation */
+.conversation { display: grid; gap: 10px; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); }
+.conversation h2 { font-size: 14px; }
+.chat-exchange, .reply { display: grid; gap: 8px; min-width: 0; }
+.chat-bubble { min-width: 0; border-radius: 9px; padding: 9px 12px; overflow-wrap: anywhere; }
+.chat-bubble.sent, .chat-bubble.guidance { background: var(--pick); margin-inline-start: 16px; }
+.chat-bubble.received { background: var(--sunk); margin-inline-end: 16px; }
+.chat-bubble p { white-space: pre-wrap; }
+.chat-bubble pre { white-space: pre-wrap; overflow: auto; max-height: 17rem; margin: 6px 0; font-size: 12px; }
+.chat-bubble details { margin-top: 6px; }
+.chat-bubble summary { cursor: pointer; }
+.chat-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+.chat-images figure { margin: 0; }
+.chat-images img { display: block; max-width: 100%; max-height: 300px; object-fit: contain; }
+.reply { margin-top: 6px; }
+.reply textarea { width: 100%; display: block; margin-top: 4px; resize: vertical; }
+.reply-models { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.reply-models select { max-width: 100%; }
+.reply-options { display: grid; gap: 5px; }
+.reply button[type=submit] { justify-self: start; }

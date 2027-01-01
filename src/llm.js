@@ -17,19 +17,20 @@ MF.LLM = {
     model(provider = this.provider) { return MF.Prefs.get("model." + provider) || ""; },
 
     // Is a model chosen and usable?
-    async ready() {
-        let p = this.provider;
+    async ready({ provider: p = this.provider, model = this.model(p) } = {}) {
         if (p === "none") return { ok: false, reason: "No model is turned on" };
         if (!p || !this.PROVIDERS[p]) return { ok: false, reason: "No model chosen" };
         if (p === "apple") { let s = await MF.Apple.probe(); return { ok: s.available, reason: s.reason }; }
         if (this.PROVIDERS[p].key && !MF.Prefs.hasKey(p)) return { ok: false, reason: "No API key for " + this.PROVIDERS[p].label };
-        if (!this.model(p)) return { ok: false, reason: "No model chosen for " + this.PROVIDERS[p].label };
+        if (!model) return { ok: false, reason: "No model chosen for " + this.PROVIDERS[p].label };
         return { ok: true };
     },
 
-    get simple() {
+    get simple() { return this.isSimple(); },
+
+    isSimple({ provider = this.provider, model = this.model(provider) } = {}) {
         let style = MF.Prefs.get("promptStyle");
-        return style === "simple" || (style !== "full" && (["apple", "custom"].includes(this.provider) || this._small(this.model())));
+        return style === "simple" || (style !== "full" && (["apple", "custom"].includes(provider) || this._small(model)));
     },
 
     // Small models give themselves away by their size, or by a low test score
@@ -51,22 +52,33 @@ Copy the exact words that are printed.
 If a detail is not printed, answer with an empty string.
 Never guess. The person's locale is en_US.`,
 
+    COPYING_RULES: `Never return a title in all capitals. Keep the printed sentence case or title case, or use sensible casing for the language if the source is in all capitals. Keep meaningful acronyms and proper names capitalised. Keep the wording.
+Return each credited person or organisation separately, in the printed order. Keep given names and initials in firstName, and the complete family name (including particles and suffixes) in lastName. Follow the name's own naming convention. For an organisation or a name printed as a single name, put the entire name in lastName and leave firstName empty. Keep organisation names intact, including commas and conjunctions. Ignore affiliations and footnote markers.`,
+
     // This much plain English also stops Apple's language check rejecting cover
     // pages that hold little besides names and numbers.
     PREAMBLE: `The text below was copied from the first pages of a document, so some lines may be short or out of order. Please read all of it carefully before you answer the question at the end.`,
 
-    documentText(doc, limit) {
-        let out = "";
+    documentInput(doc, limit, spread) {
+        let out = "", pages = [];
         for (let page of doc.pages) {
             let text = page.text
-                .replace(/(?:\s*\.\s*){5,}/g, " ")          // dot leaders
-                .replace(/https?:\/\/\S+/g, "")             // nothing to copy a URL from
+                .replace(/(?:\s*\.\s*){5,}/g, " ")
+                .replace(/https?:\/\/\S+/g, "")
                 .replace(/[^\S\n]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
-            out += `[Page ${page.number}]\n${text}\n\n`;
-            if (out.length > limit) return out.slice(0, limit);
+            let heading = `[Page ${page.number}]\n`;
+            let offset = out.length;
+            let allowance = spread ? Math.floor((limit - out.length) / (doc.pages.length - pages.length)) : limit - out.length;
+            if (allowance <= heading.length + 2) break;
+            let start = out.length + heading.length;
+            out += heading + text.slice(0, allowance - heading.length - 2) + "\n\n";
+            pages.push({ number: page.number, source: page.textSource || "PDF text layer", ocr: page.ocr || false, offset, start,
+                end: out.length - 2, clipped: out.length - 2 - start < text.length });
         }
-        return out;
+        return { text: out, pages };
     },
+
+    documentText(doc, limit) { return this.documentInput(doc, limit).text; },
 
     _formFields(fields, types, now) {
         let form = fields.map(name => ({
@@ -97,51 +109,103 @@ Never guess. The person's locale is en_US.`,
     },
 
     // Ask for fields. Returns { data, cost } with only the fields asked for.
-    async ask({ doc, fields, types, typeNow, images = [], signal }) {
-        let provider = this.provider, simple = this.simple;
+    async ask({ doc, fields, types, typeNow, images = [], imagePages = [], signal, selection,
+        guidance, earlier, priorGuidance, spread, onExchange }) {
+        let provider = selection?.provider ?? this.provider;
+        let model = selection?.model ?? this.model(provider);
+        let simple = selection ? this.isSimple(selection) : this.simple;
         let groups = [fields];
         if (simple) {
             groups = MF.Fields.SIMPLE_GROUPS.map(g => g.filter(f => fields.includes(f))).filter(g => g.length);
             if (types && !groups.length) groups = [[]];
         }
         let data = {}, cost = 0;
+        let preamble = this.PREAMBLE + "\n\n";
+        let input = this.documentInput(doc, simple ? 7000 : 16000, spread);
+        let pages = input.pages.map(p => ({ ...p, offset: p.offset + preamble.length, start: p.start + preamble.length, end: p.end + preamble.length }));
         for (let [i, group] of groups.entries()) {
             let form = this._formFields(group, i === 0 ? types : null, typeNow);
             if (!form.length) continue;
             let request = {
-                instructions: simple ? this.INSTRUCTIONS_SIMPLE : this.INSTRUCTIONS,
-                document: this.PREAMBLE + "\n\n" + this.documentText(doc, simple ? 7000 : 16000),
+                instructions: (simple ? this.INSTRUCTIONS_SIMPLE : this.INSTRUCTIONS) + "\n" + this.COPYING_RULES,
+                document: preamble + input.text,
                 question: simple ? "Copy these details from the document."
                     : "Fill in the form from the document above. Leave blank anything that isn't printed.",
                 form, images,
             };
-            let answer = await this._send(provider, request, signal);
+            if (imagePages.length) request.question += "\nThe attached images show PDF pages " + imagePages.join(", ") + " in that order.";
+            if (provider === "apple" && spread) {
+                request.preamble = preamble;
+                request.pageSections = pages.map(p => ({
+                    heading: request.document.slice(p.offset, p.start), text: request.document.slice(p.start, p.end),
+                }));
+            }
+            if (guidance) {
+                let previous = Object.fromEntries(form.filter(f => earlier?.[f.name] !== undefined).map(f => [f.name, earlier[f.name]]));
+                let context = JSON.stringify(previous);
+                if (context !== "{}") request.question += "\n\nPrevious extraction for these fields (for reference only):\n" + context.slice(0, 1000);
+                if (priorGuidance) request.question += "\n\nEarlier user guidance:\n" + priorGuidance;
+                request.question += "\n\nUser guidance for this recheck. Check the document again before answering:\n" + guidance;
+            }
+            let answer = await this._send(provider, request, signal, { model, onExchange, pages, imagePages });
             cost += answer.cost || 0;
             for (let f of form) if (answer.data[f.name] !== undefined) data[f.name] = answer.data[f.name];
         }
         return { data, cost, simple };
     },
 
-    _send(provider, request, signal) {
-        return provider === "apple" ? this._apple(request, signal)
-            : provider === "anthropic" ? this._anthropic(request, signal) : this._chat(provider, request, signal);
+    _send(provider, request, signal, { model = this.model(provider), onExchange, pages = [], imagePages = [] } = {}) {
+        let capture = (sent, images = request.images, length = request.document.length, pageLengths) => {
+            if (!onExchange) return {};
+            let turn = {
+                provider, model, request: sent,
+                pages: pages.map((p, i) => {
+                    let characters = pageLengths?.[i] ?? Math.min(p.end, length) - p.start;
+                    return { number: p.number, source: p.source, ocr: p.ocr, characters, clipped: p.clipped || characters < p.end - p.start };
+                }).filter(p => p.characters >= 0),
+                images: images.map((data, i) => ({ data, number: imagePages[i] })),
+            };
+            onExchange(turn);
+            return turn;
+        };
+        return provider === "apple" ? this._apple(request, signal, capture)
+            : provider === "anthropic" ? this._anthropic(request, signal, model, capture)
+                : this._chat(provider, request, signal, model, capture);
     },
 
     // An English translation of a title, or "" if there isn't a usable one.
-    async translateTitle(title, signal) {
-        let { data, cost = 0 } = await this._send(this.provider, {
-            instructions: "You translate the titles of publications into English. Keep the names of people, places, laws and organisations accurate. Add nothing that is not in the title.",
+    async translateTitle(title, signal, selection, onExchange) {
+        let { data, cost = 0 } = await this._send(selection?.provider ?? this.provider, {
+            instructions: "You translate the titles of publications into English. Keep the names of people, places, laws and organisations accurate. Add nothing that is not in the title. Use normal sentence case or title case, keeping meaningful acronyms.",
             document: title,
             question: "Translate this title into English.", images: [],
             form: [{ name: "translation", kind: "string", description: "The title in English. Empty if it is already in English" }],
-        }, signal);
+        }, signal, { model: selection?.model, onExchange });
         let t = MF.Text.tidy(data.translation).replace(/^["'“‘[]+|["'”’\].]+$/g, "");
         if (!t || t.length > title.length * 3 + 40 || /https?:|[[\]]/.test(t) || MF.Text.squash(t) === MF.Text.squash(title)) t = "";
         return { translation: t, cost };
     },
 
-    async _apple({ instructions, document, question, form }, signal) {
-        return MF.Apple.extract({ instructions, document, question, fields: form }, signal);
+    async _apple({ instructions, document, question, form, preamble, pageSections }, signal, capture) {
+        let input = { instructions, document, question, fields: form, preamble, pageSections };
+        const record = (result) => {
+            if (!result.attempts?.length) {
+                capture({ ...input, note: "Input to the Mac helper. No model prompt was recorded." }, [], 0).error = result.message;
+                return;
+            }
+            for (let attempt of result.attempts) {
+                let turn = capture({ instructions, prompt: attempt.prompt, schema: result.schema, options: result.options },
+                    [], attempt.documentLength, attempt.pageLengths);
+                turn.response = attempt.response;
+                turn.error = attempt.error;
+            }
+        };
+        try {
+            let answer = await MF.Apple.extract(input, signal);
+            record(answer);
+            return answer;
+        }
+        catch (e) { record(e); throw e; }
     },
 
     _parse(text) {
@@ -155,8 +219,7 @@ Never guess. The person's locale is en_US.`,
         throw new Error("The model's answer wasn't in the expected form. Try again or pick another model");
     },
 
-    async _anthropic({ instructions, document, question, form, images }, signal) {
-        let model = this.model("anthropic");
+    async _anthropic({ instructions, document, question, form, images }, signal, model, capture) {
         let body = {
             model, max_tokens: 8000, system: instructions,
             messages: [{ role: "user", content: [
@@ -167,18 +230,23 @@ Never guess. The person's locale is en_US.`,
         };
         // Copying is easy work; Haiku 4.5 is the one common model without effort levels
         if (!/haiku-4/.test(model)) body.output_config.effort = "low";
-        let r = await this._explain(MF.Http.json(this.PROVIDERS.anthropic.base + "/messages", {
-            method: "POST", signal, timeout: 120000, body,
-            headers: { "x-api-key": await MF.Prefs.getKey("anthropic"), "anthropic-version": "2023-06-01",
-                "anthropic-dangerous-direct-browser-access": "true" },
-        }), "anthropic");
-        if (r.stop_reason === "refusal") throw new Error("The model declined to read this document");
-        if (r.stop_reason === "max_tokens" || r.stop_reason === "schema_enforcement_failed") throw new Error("The model didn't finish its answer. Try again");
-        return { data: this._parse(r.content.filter(b => b.type === "text").map(b => b.text).join("")) };
+        let key = await MF.Prefs.getKey("anthropic");
+        let turn = capture(body);
+        try {
+            let r = await this._explain(MF.Http.json(this.PROVIDERS.anthropic.base + "/messages", {
+                method: "POST", signal, timeout: 120000, body,
+                headers: { "x-api-key": key, "anthropic-version": "2023-06-01",
+                    "anthropic-dangerous-direct-browser-access": "true" },
+            }), "anthropic", model);
+            turn.response = r.content;
+            if (r.stop_reason === "refusal") throw new Error("The model declined to read this document");
+            if (r.stop_reason === "max_tokens" || r.stop_reason === "schema_enforcement_failed") throw new Error("The model didn't finish its answer. Try again");
+            return { data: this._parse(r.content.filter(b => b.type === "text").map(b => b.text).join("")) };
+        }
+        catch (e) { turn.error = e.message; throw e; }
     },
 
-    async _chat(provider, { instructions, document, question, form, images }, signal) {
-        let model = this.model(provider);
+    async _chat(provider, { instructions, document, question, form, images }, signal, model, capture) {
         let base = provider === "custom" ? MF.Prefs.get("customURL").replace(/\/+$/, "") : this.PROVIDERS[provider].base;
         let text = `<document>\n${document}\n</document>\n\n${question}`;
         let body = {
@@ -208,38 +276,43 @@ Never guess. The person's locale is en_US.`,
         // Servers differ in what they accept. Give way one step at a time on the
         // setting the error names; the answer is checked either way.
         for (let step = 0; ; step++) {
+            let turn = capture({ ...body, messages: body.messages.map(message => ({ ...message })) });
             try {
                 let r = await MF.Http.json(base + "/chat/completions", { method: "POST", signal, timeout: 180000, headers, body });
-                if (r?.error) throw Object.assign(new Error(r.error.message || "The model returned an error"), { status: r.error.code });
+                if (r?.error) {
+                    turn.response = r.error;
+                    throw Object.assign(new Error(r.error.message || "The model returned an error"), { status: r.error.code });
+                }
                 let choice = r?.choices?.[0];
+                turn.response = choice?.message ?? r;
                 if (choice?.message?.refusal) throw new Error("The model declined to read this document");
                 if (choice?.finish_reason === "length") throw new Error("The model didn't finish its answer. Try again or pick another model");
                 return { data: this._parse(choice?.message?.content), cost: r.usage?.cost || 0 };
             }
             catch (e) {
-                let m = e.message || "";
-                if (e.status !== 400 && e.status !== 422 || step > 3) return this._explain(Promise.reject(e), provider);
+                let m = turn.error = e.message || "";
+                if (e.status !== 400 && e.status !== 422 || step > 3) return this._explain(Promise.reject(e), provider, model);
                 if (/response_format|json_schema|schema|grammar/i.test(m) && body.response_format) {
                     delete body.response_format;
                     body.messages[0].content += "\nAnswer with one JSON object and nothing else, in this form:\n"
-                        + JSON.stringify(Object.fromEntries(form.map(f => [f.name, f.kind === "people" ? [{ firstName: "", lastName: "" }] : f.kind === "choice" ? f.choices.join(" | ") : ""])));
+                        + JSON.stringify(Object.fromEntries(form.map(f => [f.name, f.kind === "people" ? [{ firstName: "", lastName: "" }] : f.kind === "choice" ? f.choices.join(" | ") : ""]))) + "\nField definitions:\n" + JSON.stringify(form);
                 }
                 else if (/max_tokens/i.test(m) && body.max_tokens) { body.max_completion_tokens = body.max_tokens; delete body.max_tokens; }
                 else if (/temperature/i.test(m) && "temperature" in body) delete body.temperature;
                 else if (/reasoning/i.test(m) && body.reasoning) delete body.reasoning;
-                else return this._explain(Promise.reject(e), provider);
+                else return this._explain(Promise.reject(e), provider, model);
             }
         }
     },
 
-    async _explain(promise, provider) {
+    async _explain(promise, provider, model = this.model(provider)) {
         try { return await promise; }
         catch (e) {
             if (e instanceof MF.Stopped) throw e;
             let name = this.PROVIDERS[provider].label;
             if (e.status === 401 || e.status === 403) throw new Error(`${name} rejected the API key. Check it in Settings`);
             if (e.status === 402) throw new Error(`Your ${name} account is out of credit`);
-            if (e.status === 404) throw new Error(`${name} can't run “${this.model(provider)}”. ${e.message}`);
+            if (e.status === 404) throw new Error(`${name} can't run “${model}”. ${e.message}`);
             if (e.status === 429) throw new Error(`${name} is limiting requests. Wait a minute and try again`);
             throw new Error(`${name}: ${e.message}`);
         }
@@ -278,6 +351,30 @@ Never guess. The person's locale is en_US.`,
         return models.sort((a, b) => (a.pick || 99) - (b.pick || 99) || a.per100 - b.per100);
     },
 
+    _catalogues: new Map(),
+
+    cachedModels(provider) {
+        let source = provider === "custom" ? MF.Prefs.get("customURL") : "";
+        return provider === "openrouter" ? this._openRouter?.models || [] : this._catalogues.get(provider + source) || [];
+    },
+
+    knownImageSupport({ provider, model }) {
+        if (provider === "apple") return false;
+        let listed = this.cachedModels(provider).find(m => m.id === model);
+        if (typeof listed?.vision === "boolean") return listed.vision;
+        if (provider === "anthropic" && /^claude-(?:[3-9]|opus-[4-9]|sonnet-[4-9]|haiku-[4-9])/.test(model)) return true;
+        if (provider === "google" && /^gemini-[1-9]/.test(model)) return true;
+        if (provider === "openai" && /^(gpt-(?:4o|4\.1|[5-9])|o3(?!-mini)|o4-mini)/.test(model)) return true;
+        return null;
+    },
+
+    async imageSupport(selection) {
+        if (selection.provider === "openrouter" && !this.cachedModels("openrouter").length) {
+            await this.openRouterModels().catch(() => []);
+        }
+        return this.knownImageSupport(selection);
+    },
+
     async listModels(provider) {
         if (provider === "openrouter") return this.openRouterModels();
         if (provider === "apple") return [{ id: "on-device", name: "On-device model" }];
@@ -291,7 +388,12 @@ Never guess. The person's locale is en_US.`,
             if (key) headers.Authorization = "Bearer " + key;
         }
         let r = await this._explain(MF.Http.json(base + "/models", { headers, timeout: 10000, tries: 1 }), provider);
-        return (r?.data || []).map(m => ({ id: String(m.id).replace(/^models\//, ""), name: m.display_name || m.id }))
-            .filter(m => !/embed|whisper|tts|dall-e|image|audio|realtime|moderation|transcribe|sora|veo|imagen/i.test(m.id));
+        let models = (r?.data || []).map(m => {
+            let inputs = m.architecture?.input_modalities || m.input_modalities;
+            let vision = Array.isArray(inputs) ? inputs.includes("image") : m.capabilities?.vision;
+            return { id: String(m.id).replace(/^models\//, ""), name: m.display_name || m.id, vision };
+        }).filter(m => !/embed|whisper|tts|dall-e|^imagen|[-/]image(?:-|$)|audio|realtime|moderation|transcribe|sora|veo/i.test(m.id));
+        this._catalogues.set(provider + (provider === "custom" ? MF.Prefs.get("customURL") : ""), models);
+        return models;
     },
 };

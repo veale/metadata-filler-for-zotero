@@ -47,6 +47,7 @@ var App = {
         this.drawSources();
         this.drawModel();
         this.drawUndo();
+        await this.refreshOCR();
         await this.scan();
         if (!MF.Prefs.get("provider")) SettingsPanel.open(true);
     },
@@ -196,9 +197,13 @@ var App = {
     },
 
     // ── Checking ─────────────────────────────────────────────
-    async check(entries) {
-        entries = entries.filter(e => !["busy", "queued", "applied"].includes(e.state));
+    async check(entries, retry) {
+        entries = entries.filter(e => !e.applying && !["busy", "queued", "applied"].includes(e.state));
         if (!entries.length) return;
+        for (let entry of entries) {
+            entry.retryError = null;
+            entry.pendingRetry = retry;
+        }
         if (this.run) {
             // Join the run already going
             this.run.queue.push(...entries); this.run.total += entries.length;
@@ -212,26 +217,46 @@ var App = {
         let worker = async () => {
             let entry;
             while ((entry = run.queue.shift())) {
-                if (run.controller.signal.aborted) { entry.state = null; this.refreshRow(entry); continue; }
+                let retry = entry.pendingRetry;
+                delete entry.pendingRetry;
+                if (run.controller.signal.aborted) { entry.state = entry.result ? "ready" : null; this.refreshRow(entry); continue; }
+                let attempt = { guidance: retry?.guidance, exchanges: [] };
                 entry.state = "busy"; entry.stage = null;
                 this.refreshRow(entry);
                 if (entry === this.selected) this.drawDetail();
                 try {
                     entry.result = await MF.Engine.analyse(entry.item, {
-                        win: window, signal: run.controller.signal,
+                        win: window, signal: run.controller.signal, retry,
+                        onDocument: (doc) => { entry.pageCount = doc.pageCount; },
+                        onExchange: (turn) => {
+                            if (!attempt.exchanges.length) (entry.conversation ||= []).push(attempt);
+                            attempt.exchanges.push(turn);
+                        },
                         onStage: (s) => { entry.stage = s; this.refreshRow(entry); if (entry === this.selected) this.drawDetail(); },
                     });
-                    entry.choices = this.choicesFor(entry.result);
+                    if (retry && entry.typeChoice && entry.result.newType) MF.Engine.retype(entry.result, entry.typeChoice);
+                    else entry.typeChoice = null;
+                    let edits = retry && entry.choices ? new Map([...entry.choices].filter(([, choice]) => choice.edited)) : null;
+                    entry.choices = this.choicesFor(entry.result, edits);
+                    if (retry && entry.reply) { entry.reply.guidance = ""; attempt.completed = true; }
                     run.cost += entry.result.cost;
                     entry.state = "ready";
                 }
                 catch (e) {
-                    if (e instanceof MF.Stopped) entry.state = null;
-                    else { Zotero.logError(e); entry.state = "error"; entry.error = e.message; }
+                    if (e instanceof MF.Stopped) entry.state = entry.result ? "ready" : null;
+                    else {
+                        Zotero.logError(e);
+                        if (retry && entry.result) { entry.state = "ready"; entry.retryError = e.message; }
+                        else { entry.state = "error"; entry.error = e.message; }
+                    }
                 }
                 run.done++;
                 this.refreshRow(entry);
-                if (entry === this.selected) { this.drawDetail(); this.showFirstEvidence(); }
+                if (entry === this.selected) {
+                    this.drawDetail();
+                    this.showFirstEvidence();
+                    if (retry) $("detail").querySelector(".reply")?.scrollIntoView({ block: "nearest" });
+                }
                 this.drawBatch();
             }
         };
@@ -328,6 +353,7 @@ var App = {
                 actions.append(h("button.primary", { disabled: ["busy", "queued"].includes(entry.state), onclick: () => this.check([entry]) }, entry.state === "error" ? "Try again" : "Check this item"));
             }
         }
+        if (entry.conversation?.length || entry.pageCount) scroll.append(this.drawConversation(entry));
         actions.append(h("span.grow"));
         if (entry.state !== "applied" && !this.source.itemIDs) {
             actions.append(h("button.quiet", { title: "Stop suggesting this item", onclick: () => this.dismiss(entry) }, "Hide"));
@@ -336,6 +362,120 @@ var App = {
         box.replaceChildren(scroll, actions);
         box.dataset.item = item.id;
         if (same && top) scroll.scrollTop = top;
+    },
+
+    drawConversation(entry) {
+        let section = h("section.conversation", { "aria-label": "Model conversation" }, h("h2", null, "Model conversation"));
+        let history = entry.conversation || [];
+        for (let attempt of history) {
+            if (attempt.guidance) section.append(h("div.chat-bubble.guidance", null, h("b", null, "You"), h("p", null, attempt.guidance)));
+            for (let turn of attempt.exchanges) section.append(this.drawExchange(turn));
+        }
+        if (entry.state !== "applied" && entry.pageCount) section.append(this.drawReply(entry));
+        return section;
+    },
+
+    drawExchange(turn) {
+        let provider = MF.LLM.PROVIDERS[turn.provider].label;
+        let messages = turn.request.messages || [];
+        let instructions = turn.request.instructions ?? turn.request.system ?? messages.find(m => m.role === "system")?.content;
+        let user = messages.find(m => m.role === "user")?.content;
+        let prompt = turn.request.prompt ?? (typeof user === "string" ? user : user?.find(p => p.type === "text")?.text) ?? turn.request.document;
+        let textPages = turn.pages.filter(p => p.characters > 0);
+        let counts = `${plural(textPages.length, "page")} of text · ${plural(turn.pages.filter(p => p.ocr).length, "page")} OCR’d · ${plural(turn.images.length, "page image")}`;
+        let sources = turn.pages.map(p => `Page ${p.number} · ${p.source} · ${p.characters ? plural(p.characters, "character") : "no text"}${p.clipped ? " (truncated)" : ""}`);
+        let request = h("details", { open: turn.open, ontoggle: (e) => { turn.open = e.currentTarget.open; } });
+        request.append(...[h("summary", null, "Prompt and page inputs"), h("b", null, "Instructions"), h("pre", null, instructions),
+            h("b", null, "Prompt"), h("pre", null, prompt),
+            turn.request.note && h("p.note", null, turn.request.note),
+            sources.length && h("ul", null, sources.map(line => h("li", null, line))),
+            turn.images.length && h("div.chat-images", null, turn.images.map(({ data, number }) =>
+                h("figure", null, h("img", { src: "data:image/jpeg;base64," + data, alt: `Page ${number}`, loading: "lazy" }), h("figcaption", null, `Page ${number}`)))),
+            this.requestDetails(turn)].filter(Boolean));
+        let sent = h("div.chat-bubble.sent", null, h("b", null, "Sent to " + provider + (turn.model ? ` · ${turn.model}` : "")),
+            h("div.note", null, counts), request);
+        let response = turn.response;
+        let message = typeof response === "string" ? response : response?.content ?? response;
+        let raw = Array.isArray(message) && message.every(b => b.type === "text") ? message.map(b => b.text).join("")
+            : typeof message === "string" ? message : message === undefined ? "" : JSON.stringify(message, null, 2);
+        let other = response && !Array.isArray(response) && typeof response === "object" && typeof response.content === "string"
+            ? Object.fromEntries(Object.entries(response).filter(([key]) => !["role", "content"].includes(key))) : null;
+        return h("div.chat-exchange", null, sent,
+            h("div.chat-bubble.received", null, h("b", null, "Model response"),
+                raw && h("pre", null, raw), other && Object.keys(other).length ? h("pre", null, JSON.stringify(other, null, 2)) : null,
+                turn.error && h("div.note", null, turn.error),
+                !raw && !turn.error && h("div.note", null, response === undefined ? "Waiting for response" : "Empty response")));
+    },
+
+    requestDetails(turn) {
+        let details = h("details", null, h("summary", null, "Exact request JSON"));
+        details.addEventListener("toggle", () => {
+            if (details.open && !details.querySelector("pre")) details.append(h("pre", null, JSON.stringify(turn.request, null, 2)));
+        });
+        return details;
+    },
+
+    drawReply(entry) {
+        let configured = Object.keys(MF.LLM.PROVIDERS).filter(id =>
+            id === "apple" ? MF.Apple.supported : id === "custom" || MF.Prefs.hasKey(id));
+        let last = entry.conversation?.at(-1)?.exchanges.at(0);
+        let provider = last?.provider || MF.LLM.provider;
+        if (!configured.includes(provider)) provider = configured.find(p => p !== "custom" || MF.LLM.model(p)) || configured[0];
+        let model = last?.provider === provider ? last.model : MF.LLM.model(provider);
+        let defaultPages = MF.Pdf.defaultPages(entry.pageCount);
+        let reply = entry.reply ||= { provider, model, pageCount: defaultPages, images: !!last?.images.length, reOCR: false, guidance: "" };
+        if (!configured.includes(reply.provider)) Object.assign(reply, { provider, model });
+        let busy = ["busy", "queued"].includes(entry.state);
+        let capabilities = MF.LLM.knownImageSupport(reply), ocr = this.ocrStatus;
+        let limit = Math.min(entry.pageCount, MF.Pdf.MAX_RETRY_PAGES);
+        reply.pageCount = Math.min(reply.pageCount, limit);
+        let models = MF.LLM.cachedModels(reply.provider);
+        let ids = [...new Set([reply.model, MF.LLM.model(reply.provider), ...models.map(m => m.id)].filter(Boolean))];
+        let selectModel = h("select", { "aria-label": "Retry model", disabled: busy, value: reply.model, onchange: (e) => {
+            reply.model = e.target.value; this.drawDetail();
+        } }, h("option", { value: "" }, "Choose a model"), ids.map(id => h("option", { value: id }, id)));
+        selectModel.value = reply.model;
+        let selectProvider = h("select", { "aria-label": "Retry provider", disabled: busy, onchange: (e) => {
+            reply.provider = e.target.value; reply.model = MF.LLM.model(reply.provider); reply.listStatus = ""; this.drawDetail();
+        } }, configured.map(id => h("option", { value: id }, MF.LLM.PROVIDERS[id].label)));
+        selectProvider.value = reply.provider;
+        return h("form.reply", { onsubmit: (e) => {
+            e.preventDefault();
+            if (!reply.model || busy) return;
+            let { provider, model, pageCount, images, reOCR, guidance } = reply;
+            let priorGuidance = entry.conversation?.filter(attempt => attempt.completed && attempt.guidance)
+                .map(attempt => attempt.guidance).join("\n").slice(-600);
+            this.check([entry], { selection: { provider, model }, pageCount, images: images && capabilities !== false,
+                reOCR: reOCR && !!ocr?.name, guidance: guidance.trim(), earlier: entry.result?.answers?.data, priorGuidance });
+        } },
+        entry.retryError && h("p.note", { role: "alert" }, entry.retryError),
+        h("label", null, "Reply to guide another check", h("textarea", { rows: 3, maxlength: 1500, value: reply.guidance,
+            disabled: busy, oninput: (e) => { reply.guidance = e.target.value; } })),
+        h("div.reply-models", null, selectProvider, selectModel,
+            h("button", { type: "button", disabled: busy || reply.loading || reply.provider === "apple", onclick: async () => {
+                let provider = reply.provider;
+                reply.loading = true; reply.listStatus = "Loading models…"; this.drawDetail();
+                try {
+                    let models = await MF.LLM.listModels(provider);
+                    if (reply.provider === provider) reply.listStatus = models.length ? "" : "This provider returned no models";
+                }
+                catch (e) { if (reply.provider === provider) reply.listStatus = e.message; }
+                finally { reply.loading = false; if (entry === this.selected) this.drawDetail(); }
+            } }, "List models")),
+        reply.listStatus && h("div.note", { role: "status" }, reply.listStatus),
+        h("div.reply-options", null,
+            h("label", null, "First ", h("select", { "aria-label": "Number of PDF pages to read", disabled: busy,
+                onchange: (e) => { reply.pageCount = Number(e.target.value); } },
+                Array.from({ length: limit }, (_, i) => h("option", { value: i + 1, selected: i + 1 === reply.pageCount },
+                    `${plural(i + 1, "page")}${i + 1 === defaultPages ? " (default)" : ""}`)))),
+            h("label", null, h("input", { type: "checkbox", checked: reply.images && capabilities !== false, disabled: busy || capabilities === false,
+                onchange: (e) => { reply.images = e.target.checked; if (reply.images) reply.reOCR = false; this.drawDetail(); } }),
+                " Send page images" + (capabilities === false ? " (unsupported)" : capabilities === null ? " (model support unknown)" : "")),
+            h("label", null, h("input", { type: "checkbox", checked: reply.reOCR && !!ocr?.name, disabled: busy || !ocr?.name,
+                onchange: (e) => { reply.reOCR = e.target.checked; if (reply.reOCR) reply.images = false; this.drawDetail(); } }),
+                " Re-OCR pages from scratch" + (ocr?.name ? ` (${ocr.name})` : "")),
+            !ocr?.name && h("div.note", null, ocr?.reason || "Checking OCR availability…")),
+        h("button", { type: "submit", disabled: busy || !reply.model }, "Run model again"));
     },
 
     drawChange(entry, p) {
@@ -355,7 +495,7 @@ var App = {
             if (p.field === "itemType") this.retype(entry, choice.on ? p.value : null);
             else update();
         } });
-        const LABEL = { verified: "Verified", found: p.where ? `On page ${p.where.page}` : "In the PDF", file: "From the file", check: "Please check", tidy: "Tidy-up", model: "Suggested by the model", manual: p.fills ? "Empty" : "Unchanged" };
+        const LABEL = { verified: "Verified", found: p.where ? `On page ${p.where.page}` : "In the PDF", file: "File Metadata", check: "Please check", tidy: p.field === "language" ? "Inferred" : "Tidy-up", model: "Model Suggestion", manual: p.fills ? "Empty" : "Unchanged" };
         let label = choice.edited ? "Edited by you" : LABEL[p.status], kind = choice.edited ? "edited" : p.status;
         let badge = p.where && !choice.edited
             ? h("button.badge." + kind, { title: "Show this on the page", onclick: () => this.showEvidence(p) }, label)
@@ -363,16 +503,18 @@ var App = {
         let editable = p.field !== "itemType";
         let value = editable
             ? h("textarea.new", { rows: "1", "aria-label": p.label, value: text, onfocus: () => this.showEvidence(p, true),
-                placeholder: people ? "Surname, first names. One person to a line" : manual ? "Type here" : undefined,
+                placeholder: people ? 'Surname, given names or "Organisation"' : manual ? "Type here" : undefined,
                 oninput: () => {
                     choice.text = value.value;
                     choice.value = people ? MF.Engine.parseCreators(value.value, this.typeNow(entry), Array.isArray(p.value) ? p.value : []) : value.value.trim();
                     choice.on = !!choice.value.length; choice.edited = true; box.disabled = false;
-                    if (people) reading.textContent = this.readBack(choice.value);
+                    if (people) reading.lastElementChild.textContent = this.readBack(choice.value);
                     badge.textContent = "Edited by you"; badge.className = "badge edited"; update();
                 } })
             : h("div.new", null, text);
-        let reading = people && h("div.note", { "aria-live": "polite" }, choice.edited ? this.readBack(choice.value) : "");
+        let reading = people && h("div.note", null,
+            h("div", null, 'One creator per line. Use surname, given names for people and double quotes for a single-field name.'),
+            h("div", { "aria-live": "polite" }, choice.edited ? this.readBack(choice.value) : ""));
         let old = !p.fills && !manual && h("div.old" + (p.field === "abstractNote" ? ".long" : ""), null, MF.Engine.display(p.field, p.now));
         let row = h("div.change", { "data-field": p.field }, box,
             h("div.head", null, h("label", { htmlFor: id }, p.label), badge),
@@ -422,11 +564,17 @@ var App = {
     },
 
     async _apply(entry, batch) {
-        let target = await MF.Engine.apply(entry.result, this.changes(entry), batch);
-        entry.state = "applied";
-        entry.item = target;
-        entry.issues = [];
-        this.refreshRow(entry);
+        let changes = this.changes(entry);
+        if (entry.applying || !changes.length) return false;
+        entry.applying = true;
+        try {
+            entry.item = await MF.Engine.apply(entry.result, changes, batch);
+            entry.state = "applied";
+            entry.issues = [];
+            this.refreshRow(entry);
+            return true;
+        }
+        finally { entry.applying = false; }
     },
 
     async applyOne() {
@@ -434,7 +582,7 @@ var App = {
         if (!this.changes(entry).length) return;
         let list = this.visible(), next = list[list.indexOf(entry) + 1];
         try {
-            await this._apply(entry);
+            if (!(await this._apply(entry))) return;
             this.toast("Changes applied");
             this.drawUndo(); this.drawBatch();
             this.select(next || entry);
@@ -446,7 +594,7 @@ var App = {
     async applyAll(entries) {
         let batch = Date.now().toString(36), done = 0, failed = 0;
         for (let entry of entries) {
-            try { await this._apply(entry, batch); done++; }
+            try { if (await this._apply(entry, batch)) done++; }
             catch (e) { Zotero.logError(e); failed++; entry.state = "error"; entry.error = "Couldn't apply: " + e.message; this.refreshRow(entry); }
         }
         this.drawUndo(); this.drawBatch(); this.drawDetail();
@@ -554,6 +702,11 @@ var App = {
     },
 
     // ── Odds and ends ────────────────────────────────────────
+    async refreshOCR() {
+        this.ocrStatus = await MF.OCR.status();
+        if (this.selected) this.drawDetail();
+    },
+
     async drawModel() {
         let p = MF.LLM.provider, ready = await MF.LLM.ready();
         let name = !p ? "Choose a model" : p === "none" ? "Registries only" : p === "apple" ? "Apple Intelligence" : MF.LLM.model() || MF.LLM.PROVIDERS[p].label;

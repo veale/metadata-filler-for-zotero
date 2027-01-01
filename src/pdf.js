@@ -63,11 +63,28 @@ MF.Pdf = {
         return btoa(binary);
     },
 
+    MAX_RETRY_PAGES: 12,
+
+    defaultPages(count) { return Math.min(count, count > 50 ? 6 : 3); },
+
+    async _ocrPage(win, pdf, page, backend, signal) {
+        if (signal?.aborted) throw new MF.Stopped();
+        let canvas = await this.render(win, pdf, page.number, 1700);
+        let lines = await MF.OCR.read(backend, await this.toBytes(canvas), canvas, signal);
+        page.items = lines.filter(l => l.confidence > 0.3).map(l => ({
+            str: l.text, x: l.x * page.width, y: l.y * page.height,
+            w: l.w * page.width, h: l.h * page.height, eol: true,
+        }));
+        page.textSource = `OCR (${backend.name})`;
+        page.ocr = true;
+    },
+
     // Read the front of a PDF into the document form Evidence works on.
-    async read(win, pdf, signal) {
+    async read(win, pdf, signal, { pageCount, reOCR = false } = {}) {
         let count = pdf.numPages;
-        let numbers = [];
-        for (let n = 1; n <= Math.min(count, count > 50 ? 6 : 3); n++) numbers.push(n);
+        let selected = Number.isInteger(pageCount) ? Math.max(1, Math.min(pageCount, count, this.MAX_RETRY_PAGES)) : this.defaultPages(count);
+        let ocr = reOCR ? await MF.OCR.status() : null;
+        if (reOCR && !ocr.name) throw new Error(ocr.reason);
         let doc = { pageCount: count, pages: [], links: [], embedded: {}, scanned: false, ocr: false };
 
         try {
@@ -88,20 +105,23 @@ MF.Pdf = {
         }
         catch (e) { Zotero.debug("Metadata Filler: no embedded metadata: " + e); }
 
-        for (let number of numbers) {
+        for (let number = 1; number <= selected; number++) {
             if (signal?.aborted) throw new MF.Stopped();
             let page = await pdf.getPage(number);
             let viewport = page.getViewport({ scale: 1 });
-            let { items } = await page.getTextContent();
-            doc.pages.push({
+            let { items } = reOCR ? { items: [] } : await page.getTextContent();
+            let entry = {
                 number, width: viewport.width, height: viewport.height,
+                textSource: "PDF text layer",
                 items: items.filter(i => typeof i.str === "string" && (i.str || i.hasEOL)).map((i) => {
                     // Baseline origin in page space, converted to a top-left box
                     let [x, y] = viewport.convertToViewportPoint(i.transform[4], i.transform[5]);
                     let h = Math.hypot(i.transform[2], i.transform[3]) || i.height;
                     return { str: i.str, x, y: y - h * 0.85, w: i.width, h: h * 1.1, eol: i.hasEOL };
                 }),
-            });
+            };
+            if (reOCR) await this._ocrPage(win, pdf, entry, ocr, signal);
+            doc.pages.push(entry);
             if (number <= 2) {
                 for (let a of await page.getAnnotations()) if (a.url) doc.links.push({ page: number, url: a.url });
             }
@@ -109,26 +129,20 @@ MF.Pdf = {
 
         // No usable text layer: recognise the pages on-device where we can.
         let letters = doc.pages.reduce((n, p) => n + p.items.reduce((m, i) => m + (i.str.match(/\p{L}/gu) || []).length, 0), 0);
-        if (letters < 80) {
-            doc.scanned = true;
-            if (MF.Apple.supported) {
-                try {
-                    for (let page of doc.pages.slice(0, 3)) {
-                        let canvas = await this.render(win, pdf, page.number, 1700);
-                        let lines = await MF.Apple.ocr(await this.toBytes(canvas), signal);
-                        page.items = lines.filter(l => l.confidence > 0.3).map(l => ({
-                            str: l.text, x: l.x * page.width, y: l.y * page.height,
-                            w: l.w * page.width, h: l.h * page.height, eol: true,
-                        }));
-                    }
-                    doc.ocr = doc.pages.some(p => p.items.length > 3);
-                }
-                catch (e) {
-                    if (e instanceof MF.Stopped) throw e;
-                    Zotero.logError(e);
-                }
+        doc.scanned = letters < 80;
+        if (!reOCR && doc.scanned) ocr = await MF.OCR.status();
+        if (!reOCR && ocr?.name) {
+            try {
+                for (let page of doc.pages.slice(0, pageCount ? selected : 3)) await this._ocrPage(win, pdf, page, ocr, signal);
+            }
+            catch (e) {
+                if (e instanceof MF.Stopped) throw e;
+                Zotero.logError(e);
             }
         }
+        doc.ocrName = ocr?.name;
+        doc.ocr = doc.pages.some(p => p.ocr && p.items.some(i => /\p{L}/u.test(i.str)));
+        doc.hasText = doc.pages.some(p => p.items.some(i => /\p{L}/u.test(i.str)));
         return MF.Evidence.index(doc);
     },
 };

@@ -91,7 +91,7 @@ MF.Evidence = {
             // Not something printed, so there's nothing to reject it against
             let code = MF.Language.code(value);
             if (!code && value.length > 30) return null;
-            return { status: "check", value: code || value, note: code ? "Judged from the text" : "The model's own wording" };
+            return { status: "check", value: code || value, note: `Language: ${MF.Language.name(code || value)} (Model Inference)` };
         }
 
         if (field === "date") return this._judgeDate(doc, value);
@@ -106,7 +106,7 @@ MF.Evidence = {
             let where = this._matchPattern(doc, labelled);
             if (where) return { status: "found", value: n, where };
             where = this.locate(doc, n);
-            return where ? { status: "check", value: n, where, note: "The number is printed, but not labelled as the " + field }
+            return where ? { status: "check", value: n, where, note: "Unlabelled " + field }
                 : no("This number isn't printed in the pages read");
         }
 
@@ -114,7 +114,7 @@ MF.Evidence = {
             let m = value.match(/^(?:pp?\.?\s*)?([a-z]?\d+)\s*[-–—]\s*([a-z]?\d+)$/i);
             if (!m) {
                 let where = /^[a-z]?\d+$/i.test(value) && this.locate(doc, value);
-                return where ? { status: "check", value, where, note: "A single number, so please confirm" } : no("Not a page range");
+                return where ? { status: "check", value, where, note: "Single page · Review required" } : no("Not a page range");
             }
             let where = this._matchPattern(doc, new RegExp(`\\b${m[1]}\\s*[-–—]\\s*${m[2]}\\b`, "i"));
             return where ? { status: "found", value: `${m[1]}-${m[2]}`, where } : no("This page range isn't printed in the pages read");
@@ -129,7 +129,7 @@ MF.Evidence = {
             let where = this.locate(doc, words.slice(0, 8).join(" "));
             value = value.replace(/^(abstract|summary)\s*[:.—-]?\s+(?=\p{Lu})/iu, "");
             if (share >= 0.85) return { status: "found", value, where };
-            if (share >= 0.6) return { status: "check", value, where, note: "Mostly matches the page, but not word for word" };
+            if (share >= 0.6) return { status: "check", value, where, note: "Partial text match" };
             return no("Doesn't match the text of the document");
         }
 
@@ -138,17 +138,17 @@ MF.Evidence = {
         if (!where && field === "title") {
             let main = value.split(/:\s|\s[–—]\s/)[0];
             if (T.squash(main).length >= 12 && (where = this.locate(doc, main))) {
-                return { status: "check", value, where, note: "Only the main title was found on the page" };
+                return { status: "check", value, where, note: "Main title match only" };
             }
         }
         if (!where) return no("Not printed in the pages read");
         if (field === "title") {
             let junk = T.junkTitle(value);
             if (junk) return no("This title " + junk);
-            if (where.page > 3) return { status: "check", value, where, note: "Found, but not near the front" };
+            if (where.page > 3) return { status: "check", value, where, note: "Match after page 3" };
         }
         if (simple && MF.Fields.RELATIONAL.has(field)) {
-            return { status: "check", value, where, note: "The words are printed, but small models often mix up organisations" };
+            return { status: "check", value, where, note: "Name found · Role unverified" };
         }
         return { status: "found", value, where };
     },
@@ -172,7 +172,7 @@ MF.Evidence = {
             if (full) where = full;
             else if (month) { result = `${y}-${mo}`; where = month; }
             else { result = y; where = year; }
-            if (result !== iso) note = "Shortened to what is actually printed";
+            if (result !== iso) note = "Precision limited to printed date";
         }
         // "Accessed 3 May 2024" and "Received …" are dates, but the wrong ones.
         let page = doc.pages.find(p => p.number === where.page);
@@ -183,28 +183,33 @@ MF.Evidence = {
         }
         let before = at > 0 ? page.text.slice(Math.max(0, at - 28), at) : "";
         if (/(accessed|downloaded|retrieved|received|hentet|besøgt|hämtad|abgerufen|consulté|consultado|geraadpleegd|submitted|printed on|last (visited|modified))\W*(on|at|den|am|le|el|op|:)?\W*$/i.test(before)) {
-            return { status: "check", value: result, where, note: "This looks like an access or submission date" };
+            return { status: "check", value: result, where, note: "Possible access or submission date" };
         }
         return { status: "found", value: result, where, note };
     },
 
+    modelPeople(raw) {
+        const clean = value => typeof value === "string"
+            ? MF.Text.tidy(value).replace(/[*†‡§¶¹²³⁰⁴⁵⁶⁷⁸⁹]+$/u, "").trim() : "";
+        return (Array.isArray(raw) ? raw : []).map(p => {
+            let firstName = clean(p?.firstName), lastName = clean(p?.lastName || p?.name);
+            if (!lastName) [firstName, lastName] = ["", firstName];
+            if (!firstName) return { firstName, lastName };
+            // Move stray initials into the given names only when the model gave a split name.
+            let m = lastName.match(/^((?:\p{Lu}\.[\s-]?)+)(\p{L}.+)$/u);
+            return m ? { firstName: MF.Text.tidy(firstName + " " + m[1]), lastName: m[2] } : { firstName, lastName };
+        }).filter(p => p.lastName && !MF.Text.junkCreator({ ...p, fieldMode: p.firstName ? 0 : 1 }));
+    },
+
     _judgePeople(doc, field, raw, simple) {
         const T = MF.Text;
-        let list = (Array.isArray(raw) ? raw : []).map(p => ({
-            firstName: T.tidy(p?.firstName).replace(/[*†‡§¶,\d]+$/, "").trim(),
-            lastName: T.tidy(p?.lastName).replace(/[*†‡§¶,\d]+$/, "").trim(),
-        })).filter(p => p.lastName || p.firstName).map(p => {
-            if (!p.lastName) return { firstName: "", lastName: p.firstName };
-            // "Aidan" + "N. Gomez": initials belong with the given names
-            let m = p.lastName.match(/^((?:\p{Lu}\.[\s-]?)+)(\p{L}.+)$/u);
-            return m ? { firstName: T.tidy(p.firstName + " " + m[1]), lastName: m[2] } : p;
-        });
+        let list = this.modelPeople(raw);
         if (!list.length) return null;
-        let kept = [], dropped = [], where = null, official = false, seen = new Set();
+        let kept = [], dropped = [], where = null, official = false, weak = false, seen = new Set();
         for (let p of list) {
             let full = T.tidy(p.firstName + " " + p.lastName);
-            let key = T.squash(full);
-            if (!key || seen.has(key) || T.junkCreator(p)) continue;
+            let key = JSON.stringify([T.squash(p.firstName), T.squash(p.lastName)]);
+            if (seen.has(key)) continue;
             seen.add(key);
             let spot = this.locate(doc, full) || this.locate(doc, p.lastName + " " + p.firstName);
             let surname = spot || this.locate(doc, p.lastName);
@@ -214,6 +219,7 @@ MF.Evidence = {
                 // when at least the first given name appears on the same page.
                 let page = doc.pages.find(x => x.number === surname.page);
                 if (!this._hasWords(page.text, p.firstName.split(" ")[0].replace(/\.$/, ""))) { dropped.push(full); continue; }
+                weak = true;
             }
             kept.push(p);
             if (!where) where = { page: surname.page, rects: [] };
@@ -225,10 +231,11 @@ MF.Evidence = {
         }
         if (!kept.length) return { status: "unsupported", value: list, note: "These names aren't printed in the pages read" };
         let note = dropped.length ? `Left out ${dropped.join(", ")}: not printed` : undefined;
-        let status = dropped.length ? "check" : "found";
+        let status = dropped.length || weak ? "check" : "found";
+        if (weak && !note) note = "Given and family names matched separately";
         if (official) {
             status = "check";
-            note = "At least one name is printed with an official title, so may not be an author";
+            note = "Official title detected · Creator role unverified";
         }
         if (simple && field === "editors") status = "check";
         return { status, value: kept, where, note };

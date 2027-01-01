@@ -17,12 +17,19 @@ struct Field: Decodable {
     let choices: [String]?
 }
 
+struct PageSection: Decodable {
+    let heading: String
+    var text: String
+}
+
 struct Request: Decodable {
     let cmd: String
     let instructions: String?
     let document: String?
     let question: String?
     let fields: [Field]?
+    let preamble: String?
+    let pageSections: [PageSection]?
     let path: String?
 }
 
@@ -84,6 +91,23 @@ func extract(_ request: Request) async throws {
     let wantsAbstract = fields.contains { $0.name == "abstractNote" }
     let reserve = wantsAbstract ? 1300 : 700
     var document = request.document ?? ""
+    var pages = request.pageSections
+    var attempts: [[String: Any]] = []
+    let schemaJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(schema))
+    let optionJSON: [String: Any] = ["sampling": "greedy", "maximumResponseTokens": reserve]
+
+    func shorten(to fraction: Double) {
+        if var sections = pages {
+            for i in sections.indices {
+                let text = sections[i].text
+                sections[i].text = String(text.prefix(Int(Double(text.count) * fraction)))
+            }
+            pages = sections
+            document = (request.preamble ?? "") + sections.map { $0.heading + $0.text + "\n\n" }.joined()
+        } else {
+            document = String(document.prefix(Int(Double(document.count) * fraction)))
+        }
+    }
 
     func prompt() -> String { "<document>\n\(document)\n</document>\n\n\(question)" }
 
@@ -96,35 +120,53 @@ func extract(_ request: Request) async throws {
             let used = try await model.tokenCount(for: Prompt(prompt()))
             if used <= budget { break }
             let keep = Double(max(budget, 200)) / Double(used) * 0.95
-            document = String(document.prefix(Int(Double(document.count) * keep)))
+            shorten(to: keep)
         }
     } else {
-        document = String(document.prefix(6500))
+        if document.count > 6500 { shorten(to: 6500.0 / Double(document.count)) }
     }
 
     let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: reserve)
     for attempt in 0..<3 {
+        let sent = prompt()
+        var exchange: [String: Any] = ["prompt": sent, "documentLength": document.utf16.count]
+        if let pages { exchange["pageLengths"] = pages.map { $0.text.utf16.count } }
         do {
             let session = LanguageModelSession(model: model, instructions: instructions)
-            let response = try await session.respond(to: prompt(), schema: schema, options: options)
+            let response = try await session.respond(to: sent, schema: schema, options: options)
+            exchange["response"] = response.content.jsonString
+            attempts.append(exchange)
             let json = try JSONSerialization.jsonObject(with: Data(response.content.jsonString.utf8))
-            emit(["data": json, "characters": document.count])
+            emit(["data": json, "schema": schemaJSON, "options": optionJSON, "attempts": attempts])
             return
-        } catch let error as LanguageModelSession.GenerationError {
+        } catch {
+            let failure: Failure
             switch error {
-            case .exceededContextWindowSize where attempt < 2,
-                 .decodingFailure where attempt < 2:
-                document = String(document.prefix(document.count * 6 / 10))
-            case .guardrailViolation, .refusal:
-                throw Failure(code: "refused", message: "Apple's model declined to read this document. Try another model for it.")
-            case .unsupportedLanguageOrLocale:
-                throw Failure(code: "language", message: "Apple's model does not support this document's language.")
-            case .rateLimited, .concurrentRequests:
-                if attempt == 2 { throw Failure(code: "busy", message: "Apple's model is busy. Try again shortly.") }
-                try await Task.sleep(for: .seconds(2))
+            case LanguageModelSession.GenerationError.exceededContextWindowSize where attempt < 2,
+                 LanguageModelSession.GenerationError.decodingFailure where attempt < 2:
+                exchange["error"] = error.localizedDescription
+                attempts.append(exchange)
+                shorten(to: 0.6)
+                continue
+            case LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal:
+                failure = Failure(code: "refused", message: "Apple's model declined to read this document. Try another model for it.")
+            case LanguageModelSession.GenerationError.unsupportedLanguageOrLocale:
+                failure = Failure(code: "language", message: "Apple's model does not support this document's language.")
+            case LanguageModelSession.GenerationError.rateLimited, LanguageModelSession.GenerationError.concurrentRequests:
+                if attempt < 2 {
+                    exchange["error"] = error.localizedDescription
+                    attempts.append(exchange)
+                    try await Task.sleep(for: .seconds(2))
+                    continue
+                }
+                failure = Failure(code: "busy", message: "Apple's model is busy. Try again shortly.")
             default:
-                throw Failure(code: "generation", message: error.localizedDescription)
+                failure = Failure(code: "generation", message: error.localizedDescription)
             }
+            exchange["error"] = failure.message
+            attempts.append(exchange)
+            emit(["error": failure.message, "code": failure.code, "schema": schemaJSON, "options": optionJSON, "attempts": attempts])
+            return
         }
     }
 }

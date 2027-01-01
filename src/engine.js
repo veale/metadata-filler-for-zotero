@@ -16,7 +16,8 @@ MF.Engine = {
     // Registry fields worth proposing, beyond an item type's own list.
     EXTRA: ["DOI", "ISSN", "ISBN", "url", "issue", "volume", "pages", "abstractNote", "language", "archiveID"],
 
-    async analyse(item, { win, signal, onStage = () => {} } = {}) {
+    async analyse(item, { win, signal, onStage = () => {}, onExchange, onDocument, retry } = {}) {
+        let selection = retry?.selection || { provider: MF.LLM.provider, model: MF.LLM.model() };
         const T = MF.Text;
         let isPDF = item.isAttachment();
         let type = isPDF ? null : Zotero.ItemTypes.getName(item.itemTypeID);
@@ -35,22 +36,24 @@ MF.Engine = {
         // 1. Read the PDF
         let attachment = MF.Health.pdf(item), doc = null, pdf = null;
         if (attachment) {
-            onStage("Reading the PDF");
+            onStage(retry?.reOCR ? "Recognising text from the page images" : "Reading the PDF");
             try {
                 pdf = await MF.Pdf.open(win, attachment);
-                doc = await MF.Pdf.read(win, pdf, signal);
+                doc = await MF.Pdf.read(win, pdf, signal, retry);
                 result.doc = doc;
-                if (doc.scanned) result.notes.push(doc.ocr ? "Scanned PDF: text recognised on this Mac" : "Scanned PDF with no text");
+                onDocument?.(doc);
+                if (retry?.reOCR) result.notes.push(`OCR: ${doc.ocrName || "Local"} · ${doc.pages.length} pages`);
+                else if (doc.scanned) result.notes.push(doc.ocr ? `Scanned PDF · OCR: ${doc.ocrName}` : "Scanned PDF · Limited text");
             }
             catch (e) {
-                if (e instanceof MF.Stopped) throw e;
-                if (isPDF) throw e;
+                if (e instanceof MF.Stopped || isPDF || retry) { pdf?.loadingTask?.destroy(); throw e; }
                 result.notes.push(e.message);
             }
         }
         try {
+            if (retry && !doc) throw new Error("Attach a readable PDF to check this item with a model");
             result.suspect = this._suspect(doc, { titleNow, creatorsNow, dateNow: type ? current(MF.Fields.resolve(type, "date")) : "" });
-            if (result.suspect.mismatch) result.notes.push("Neither the title nor the creators of this item are printed in its PDF. It may be the wrong PDF, so nothing read from it is ticked for you");
+            if (result.suspect.mismatch) result.notes.push("Possible attachment mismatch · Title and creators absent from PDF");
             result.ctx = { item, isPDF, original, current, creatorsNow, flagged };
             result.sources = attachment ? await MF.Source.gather(attachment, doc) : [];
             // 2. Identifiers, then a title search
@@ -69,12 +72,13 @@ MF.Engine = {
             }
 
             // 3. Ask a model for whatever is still missing
-            let needs = this._needs(result, { type, isPDF, current, creatorsNow, flagged });
+            let needs = this._needs(result, { type, isPDF, current, creatorsNow, flagged, selection, retry });
             if (needs.fields.length && doc) {
-                let ready = await MF.LLM.ready();
+                let ready = await MF.LLM.ready(selection);
+                if (!ready.ok && retry) throw new Error(ready.reason);
                 if (!ready.ok) result.notes.push(`Some fields need a model: ${ready.reason.toLowerCase()}`);
                 else {
-                    type = await this._fromModel(result, needs, { win, pdf, doc, type, isPDF, current, creatorsNow, flagged, titleNow, item, signal, onStage });
+                    type = await this._fromModel(result, needs, { win, pdf, doc, type, isPDF, current, creatorsNow, flagged, titleNow, item, signal, onStage, onExchange, selection, retry });
                 }
             }
             if (isPDF) result.newType ||= "document";
@@ -82,7 +86,7 @@ MF.Engine = {
             // 4. Things the PDF or the item settles by itself
             type ||= result.newType;
             this._local(result, { item, isPDF, doc, type, current });
-            await this._language(result, { doc, type, current, signal, onStage });
+            await this._language(result, { doc, type, current, signal, onStage, selection, onExchange });
         }
         finally { pdf?.loadingTask?.destroy(); }
 
@@ -95,7 +99,7 @@ MF.Engine = {
 
     // Just the corrections that follow from the item's own data. No PDF, no network.
     tidy(item) {
-        let result = { item, type: Zotero.ItemTypes.getName(item.itemTypeID), newType: null, proposals: [], rejected: [], notes: ["Only tidied. Use “Check again” to look this item up"], record: null, cost: 0, doc: null };
+        let result = { item, type: Zotero.ItemTypes.getName(item.itemTypeID), newType: null, proposals: [], rejected: [], notes: ["Check mode: Local cleanup"], record: null, cost: 0, doc: null };
         for (let fix of MF.Health.tidyFixes(item)) {
             this._propose(result, { field: fix.field, now: String(item.getField(fix.field) || ""), value: fix.value, status: "tidy", note: fix.note, replace: true });
         }
@@ -125,12 +129,20 @@ MF.Engine = {
         let s = result.suspect || {};
         if (field === "creators") {
             let whole = c => T.words(`${c.firstName || ""} ${c.lastName}`).sort().join(" ");
-            let brief = c => T.squash(c.lastName) + "/" + T.squash(c.firstName).slice(0, 1);
+            let includesAll = matches => {
+                let remaining = [...value];
+                return mine.every(c => {
+                    let index = remaining.findIndex(v => this._role(c) === this._role(v) && matches(c, v));
+                    if (index < 0) return false;
+                    remaining.splice(index, 1);
+                    return true;
+                });
+            };
             let roles = new Set(value.map(c => c.creatorType));
             let mine = now.filter(c => roles.has(this._role(c)));
             // Names split the wrong way round, or some of the authors missing
-            if (mine.length && mine.every(c => value.some(v => whole(v) === whole(c)))) return true;
-            if (value.length > mine.length && mine.length && mine.every(c => value.some(v => brief(v) === brief(c)))) return true;
+            if (mine.length && includesAll((c, v) => whole(v) === whole(c))) return true;
+            if (value.length > mine.length && mine.length && includesAll((c, v) => this._sameCreator(c, v))) return true;
             let shared = mine.some(c => value.some(v => T.squash(v.lastName) === T.squash(c.lastName)));
             return !!s.creators && !s.mismatch && !shared;
         }
@@ -206,12 +218,12 @@ MF.Engine = {
             if (!match) {
                 result.mismatched.add(c.id.toLowerCase());
                 if (c.own && c.kind === "DOI" && T.cleanDOI(current("DOI"))?.toLowerCase() === c.id.toLowerCase()) result.wrongDOI = true;
-                if (c.own) result.notes.push(`This item's own ${c.kind} (${c.id}) leads to a different work: “${json.title.slice(0, 90)}”`);
+                if (c.own) result.notes.push(`${c.kind} mismatch · ${c.id} · ${json.title.slice(0, 90)}`);
                 continue;
             }
             let loose = c.kind === "ISBN" && doc && doc.pageCount < 60 && (!item || isPDF);
             return { json, match, loose, id: c.id, kind: c.kind,
-                label: loose ? `${c.kind} ${c.id}, though this short PDF may be one chapter` : `${c.kind} ${c.id}, matched to ${match}` };
+                label: loose ? `${c.kind}: ${c.id} · Possible chapter` : `${c.kind}: ${c.id} · Match: ${this._matchLabel(match)}` };
         }
         // No identifier worked. Try the page the PDF came from, if it's a page
         for (let { url } of result.sources.slice(0, 4)) {
@@ -219,7 +231,7 @@ MF.Engine = {
             if (!page) continue;
             let json = await MF.Lookup.byPage(page, signal);
             let match = json?.title && this._confirm(json, ctx, { printed: true });
-            if (match) return { json, match, kind: "page", id: page, loose: false, label: `The page it came from (${new URL(page).hostname}), matched to ${match}` };
+            if (match) return { json, match, kind: "page", id: page, loose: false, label: `Source: ${new URL(page).hostname} · Match: ${this._matchLabel(match)}` };
         }
         // Then the title, best evidence first.
         let surname = creatorsNow[0]?.lastName;
@@ -249,7 +261,11 @@ MF.Engine = {
         let front = ctx.doc ? this._front(ctx.doc) : "";
         let sameVersion = year && (years.includes(year) || (front && new RegExp(`(?<!\\d)${year}(?!\\d)`).test(front)));
         return { json, match, kind: "title", id: doi, loose: !sameVersion,
-            label: sameVersion ? `Found by title (${doi}), matched to ${match}` : `Found by title (${doi}), but may be a different version` };
+            label: sameVersion ? `Title match: ${doi} · Match: ${this._matchLabel(match)}` : `Title match: ${doi} · Possible version mismatch` };
+    },
+
+    _matchLabel(match) {
+        return { "this PDF": "PDF", "this item": "Library Item", "this item's title": "Library Title" }[match];
     },
 
     // Pages one and two, up to any reference list.
@@ -363,7 +379,15 @@ MF.Engine = {
     },
 
     // ── Model ────────────────────────────────────────────────
-    _needs(result, { type, isPDF, current, creatorsNow, flagged }) {
+    _needs(result, { type, isPDF, current, creatorsNow, flagged, selection, retry }) {
+        let simple = selection ? MF.LLM.isSimple(selection) : MF.LLM.simple;
+        if (retry) {
+            let target = type || result.newType || "document";
+            let types = [...new Set([target, ...MF.Fields.IDENTIFIABLE])];
+            let allowType = !result.record && (isPDF || !simple);
+            let fields = allowType ? [...new Set(types.flatMap(t => MF.Fields.TYPES[t].ask))] : MF.Fields.TYPES[target].ask;
+            return { fields, types: allowType ? types : undefined, typeNow: isPDF ? undefined : target };
+        }
         let covered = new Set(result.proposals.map(p => p.field));
         if (isPDF && !result.record) {
             let fields = [...new Set(MF.Fields.IDENTIFIABLE.flatMap(t => MF.Fields.TYPES[t].ask))];
@@ -384,7 +408,7 @@ MF.Engine = {
         // With no registry record, details that are filled in get a second look
         if (!result.record && !isPDF) {
             for (let ask of ["title", "authors", "date"]) if (spec.ask.includes(ask) && !fields.includes(ask)) fields.unshift(ask);
-            if (MF.LLM.simple) return { fields };
+            if (simple) return { fields };
             // and a capable model may say it's another kind of item
             let types = [...new Set([target, ...MF.Fields.IDENTIFIABLE])];
             let others = types.flatMap(t => MF.Fields.TYPES[t].ask).filter(a => !spec.ask.includes(a) && !(a === "editors" && creatorsNow.length));
@@ -399,24 +423,38 @@ MF.Engine = {
 
     async _fromModel(result, needs, ctx) {
         let { win, pdf, doc, isPDF, current, creatorsNow, flagged, signal, onStage } = ctx;
-        let images = [];
+        let { selection = { provider: MF.LLM.provider, model: MF.LLM.model() }, retry, onExchange } = ctx;
+        let images = [], imagePages = [];
         let mode = MF.Prefs.get("images");
-        let blind = doc.scanned && !doc.ocr;
-        if (MF.LLM.provider !== "apple" && (mode === "always" || (mode === "scans" && blind))) {
-            for (let n of [1, 2].filter(n => n <= doc.pageCount)) images.push(await MF.Pdf.toBase64(await MF.Pdf.render(win, pdf, n, 1300)));
+        let blind = doc.hasText === false || (doc.scanned && !doc.ocr && !retry);
+        let sendImages = retry ? retry.images && !retry.reOCR : mode === "always" || (mode === "scans" && blind);
+        if (sendImages) {
+            let vision = await MF.LLM.imageSupport(selection);
+            if (vision === false && retry) throw new Error("This model cannot read page images");
+            if (vision !== false) {
+                imagePages = doc.pages.slice(0, retry ? doc.pages.length : 2).map(p => p.number);
+                for (let n of imagePages) {
+                    if (signal?.aborted) throw new MF.Stopped();
+                    images.push(await MF.Pdf.toBase64(await MF.Pdf.render(win, pdf, n, 1300)));
+                }
+            }
         }
         if (blind && !images.length) {
-            result.notes.push("There's no text for a model to read");
-            return;
+            let note = "There is no readable text for the model. Try fresh OCR or a model that can read page images";
+            if (retry) throw new Error(note);
+            result.notes.push(note);
+            return ctx.type;
         }
-        onStage("Asking " + (MF.LLM.provider === "apple" ? "Apple Intelligence" : MF.LLM.model()));
-        let { data, cost, simple } = await MF.LLM.ask({ doc, ...needs, images, signal });
-        result.usedModel = MF.LLM.provider === "apple" ? "Apple Intelligence" : MF.LLM.model();
+        let label = selection.provider === "apple" ? "Apple Intelligence" : selection.model;
+        onStage("Asking " + label);
+        let { data, cost, simple } = await MF.LLM.ask({ doc, ...needs, images, imagePages, signal, selection, onExchange,
+            spread: !!retry, guidance: retry?.guidance, earlier: retry?.earlier, priorGuidance: retry?.priorGuidance });
+        result.usedModel = label;
         result.cost = cost;
 
         if (isPDF && !result.newType) result.newType = MF.Fields.spec(data.itemType) ? data.itemType : "document";
         let target = isPDF ? result.newType : ctx.type;
-        result.answers = { data, simple, blind, fields: needs.fields };
+        result.answers = { data, simple, blind, images: images.length > 0, review: !!retry, fields: needs.fields };
 
         // With a title to go on, try the registry again before trusting the rest
         if (!result.record && data.title && MF.Prefs.get("lookups")) {
@@ -441,7 +479,7 @@ MF.Engine = {
 
     // Turn a model's answers into proposals for one item type
     _fromAnswers(result, target) {
-        let { data, simple, blind, fields } = result.answers;
+        let { data, simple, blind, images, review, fields } = result.answers;
         let { doc, ctx: { current, creatorsNow, flagged } } = result;
         result.rejected = [];
         let asked = MF.Fields.TYPES[target].ask.filter(a => fields.includes(a));
@@ -458,11 +496,17 @@ MF.Engine = {
             let field = MF.Fields.resolve(target, ask), raw = data[ask];
             if (ask !== "title" && ask !== "abstractNote" && typeof raw === "string" && repeated(raw)) continue;
             // Of the details already filled in, only the main ones were in question
-            if (field && current(field) && !flagged.has(field) && !["title", "authors", "date"].includes(ask)) continue;
+            if (!review && field && current(field) && !flagged.has(field) && !["title", "authors", "date"].includes(ask)) continue;
             if (!field || covered.has(field) || raw === undefined || raw === "" || (Array.isArray(raw) && !raw.length)) continue;
             let j;
-            if (blind) j = { status: "check", value: ask === "date" ? MF.Text.parseDate(raw) : raw, note: "Read from the page image, so it can't be checked against text" };
-            else j = MF.Evidence.judge(doc, ask, raw, { simple });
+            if (!blind) j = MF.Evidence.judge(doc, ask, raw, { simple });
+            if (images && (blind || j?.status === "unsupported")) {
+                let value = field === "creators" ? MF.Evidence.modelPeople(raw)
+                    : ask === "date" ? MF.Text.parseDate(raw) : typeof raw === "string" ? MF.Text.tidy(raw) : "";
+                if (value?.length && (ask !== "title" || !MF.Text.junkTitle(value))) {
+                    j = { status: "check", value, note: "Source: Page Images · Review Required" };
+                }
+            }
             if (!j || !j.value) continue;
             if (j.status === "unsupported") {
                 result.rejected.push({ field, value: this.display(field, j.value), note: j.note });
@@ -495,27 +539,27 @@ MF.Engine = {
     },
 
     // ── Languages and titles ─────────────────────────────────
-    async _language(result, { doc, type, current, signal, onStage }) {
+    async _language(result, { doc, type, current, signal, onStage, selection, onExchange }) {
         // The document's language can be told from its text, without a model
         if (doc && !current("language") && MF.Fields.resolve(type, "language")) {
             let found = await MF.Language.detect(doc.text);
-            if (found?.sure) this._propose(result, { field: "language", now: "", value: found.code, status: "tidy", note: "Worked out from the text" });
+            if (found?.sure) this._propose(result, { field: "language", now: "", value: found.code, status: "tidy", note: `Language: ${MF.Language.name(found.code)} (Inferred)` });
         }
         let title = result.proposals.find(p => p.field === "title")?.value || current("title");
         if (!title || MF.Text.junkTitle(title) || MF.Fields.resolve(type, "title") !== "title") return;
         let { plain, translation } = MF.Language.split(title);
         let english = await MF.Language.isEnglish(plain, doc, current("language"));
-        result.titleStyle = { english, translation };
+        result.titleStyle = { english, translation, locale: MF.Language.code(current("language")) || result.proposals.find(p => p.field === "language")?.value };
         if (english || translation || !MF.Prefs.get("translateTitles")) return;
         let had = MF.Language.split(current("title"));
         if (had.translation && MF.Text.titlesAgree(had.plain, plain)) { result.titleStyle.translation = had.translation; return; }
-        if (!(await MF.LLM.ready()).ok) { result.notes.push("This title isn't in English. A model is needed to add a translation"); return; }
+        if (!(await MF.LLM.ready(selection)).ok) { result.notes.push("This title isn't in English. A model is needed to add a translation"); return; }
         onStage("Translating the title");
         try {
-            let r = await MF.LLM.translateTitle(plain, signal);
+            let r = await MF.LLM.translateTitle(plain, signal, selection, onExchange);
             result.cost += r.cost;
             result.titleStyle.translation = r.translation;
-            result.titleStyle.by = MF.LLM.provider === "apple" ? "Apple Intelligence" : MF.LLM.model();
+            result.titleStyle.by = selection?.provider === "apple" ? "Apple Intelligence" : selection?.model;
         }
         catch (e) {
             if (e instanceof MF.Stopped) throw e;
@@ -532,13 +576,20 @@ MF.Engine = {
         let from = row?.value || now;
         if (!from || MF.Text.junkTitle(from)) return;
         let { plain } = MF.Language.split(from);
-        let value = style.english ? MF.Language.recase(plain, mode) : plain;
-        if (!style.english && style.translation) value += ` [${MF.Language.recase(style.translation, mode)}]`;
+        let caps = MF.Language.isAllCapsTitle(plain);
+        let value = style.english ? MF.Language.recase(plain, row?.model && mode === "keep" && caps ? "sentence" : mode) : plain;
+        if (!style.english && row?.model && caps) {
+            value = MF.Language.sentenceStart(MF.Language.lowerAllCaps(plain, style.locale), style.locale);
+        }
+        if (!style.english && style.translation) {
+            let translationMode = style.by && mode === "keep" && MF.Language.isAllCapsTitle(style.translation) ? "sentence" : mode;
+            value += ` [${MF.Language.recase(style.translation, translationMode)}]`;
+        }
         if (value === from) return;
         let notes = [];
         if (style.english) { if (!row) notes.push(`Changed to ${mode} case`); }
         else notes.push(style.by ? `Translated by ${style.by}` : "Translation kept");
-        if (MF.Text.isShouting(plain)) notes.push("It was in capitals, so check any abbreviations");
+        if (caps && !MF.Language.isAllCapsTitle(MF.Language.split(value).plain)) notes.push("Recased from capitals. Check proper names and abbreviations");
         if (!row) {
             this._propose(result, { field: "title", now, value, status: "tidy", note: notes.join(". "), replace: true, exact: true });
             row = result.proposals.find(p => p.field === "title");
@@ -565,19 +616,19 @@ MF.Engine = {
             // A new item can't be made without a title, so offer a starting point
             let embedded = doc.embedded.title, known = embedded && !MF.Text.junkTitle(embedded) && MF.Evidence.locate(doc, embedded);
             let title = known ? embedded : MF.Evidence.biggestText(doc);
-            if (title) this._propose(result, { field: "title", now: "", value: title, status: "check", where: MF.Evidence.locate(doc, title), note: known ? "From the PDF's own metadata" : "The largest text on the first page" });
+            if (title) this._propose(result, { field: "title", now: "", value: title, status: "check", where: MF.Evidence.locate(doc, title), note: known ? "Source: Embedded PDF Metadata" : "Source: Largest Text on Page 1" });
         }
         if (resolve("abstractNote") && !has("abstractNote") && !current("abstractNote")) {
             let text = MF.Evidence.abstractByHeading(doc);
-            if (text) this._propose(result, { field: "abstractNote", now: "", value: text, status: "found", where: MF.Evidence.locate(doc, MF.Text.words(text).slice(0, 8).join(" ")), note: "Copied from under the “Abstract” heading" });
+            if (text) this._propose(result, { field: "abstractNote", now: "", value: text, status: "found", where: MF.Evidence.locate(doc, MF.Text.words(text).slice(0, 8).join(" ")), note: "Source: Abstract Section" });
         }
         if (resolve("ISSN") && !has("ISSN") && !current("ISSN") && !result.record) {
             let issn = MF.Text.findISSN(doc.text);
-            if (issn) this._propose(result, { field: "ISSN", now: "", value: issn, status: "found", where: MF.Evidence.locate(doc, issn), note: "Printed in the PDF, and its check digit is right" });
+            if (issn) this._propose(result, { field: "ISSN", now: "", value: issn, status: "found", where: MF.Evidence.locate(doc, issn), note: "Source: PDF Text · Check Digit Valid" });
         }
         if (type === "book" && !has("ISBN") && !current("ISBN")) {
             let isbn = MF.Text.findISBNs(doc.text)[0];
-            if (isbn) this._propose(result, { field: "ISBN", now: "", value: isbn, status: "check", where: MF.Evidence.locate(doc, isbn), note: "Printed in the PDF, but may be another edition's" });
+            if (isbn) this._propose(result, { field: "ISBN", now: "", value: isbn, status: "check", where: MF.Evidence.locate(doc, isbn), note: "Source: PDF Text · Edition Unverified" });
         }
     },
 
@@ -589,17 +640,17 @@ MF.Engine = {
             if ([ids.DOI, ids.arXiv].some(id => id && bad.has(id.toLowerCase()))) continue;
             let address = MF.Source.clean(url);
             if (!address || !resolve("url")) continue;
-            this._propose(result, { field: "url", now: "", value: address, status: "file", note: "From " + via });
+            this._propose(result, { field: "url", now: "", value: address, status: "file", note: `Source: ${via}` });
             // The day it was saved from there is the access date a citation needs
             let day = result.item?.getField("url") === url && String(result.item.getField("accessDate") || "").match(/^\d{4}-\d\d-\d\d/);
             if (day && resolve("accessDate") && result.proposals.some(p => p.field === "url" && p.value === address)) {
-                this._propose(result, { field: "accessDate", now: "", value: day[0], status: "file", note: "The day Zotero saved it" });
+                this._propose(result, { field: "accessDate", now: "", value: day[0], status: "file", note: "Source: Attachment Save Date" });
             }
             break;
         }
         let doi = result.doc?.embedded.doi;
         if (doi && !result.record && !bad.has(doi.toLowerCase()) && resolve("DOI")) {
-            this._propose(result, { field: "DOI", now: "", value: doi, status: "file", note: "From the PDF's own metadata" });
+            this._propose(result, { field: "DOI", now: "", value: doi, status: "file", note: "Source: Embedded PDF Metadata" });
         }
     },
 
@@ -610,7 +661,7 @@ MF.Engine = {
         if (!empty && (exact ? now === value : this._same(field, now, value))) return;
         if (!empty && !replace && (status === "verified" || (status === "found" && !simple))) {
             replace = this._overrides(result, field, now, value);
-            if (replace && !note) note = "What's there now doesn't match the PDF or record";
+            if (replace && !note) note = "Current value differs from source";
         }
         // If this looks like the wrong PDF, nothing read from it is ticked, even for
         // empty fields. A record matched to the item itself is still fine.
@@ -633,10 +684,11 @@ MF.Engine = {
     _same(field, a, b) {
         const T = MF.Text;
         if (field === "creators") {
-            let sig = list => list.map(c => T.squash(c.lastName) + T.squash(c.firstName).slice(0, 1)).join("|");
-            // Other roles are left alone, so they don't count as a difference
-            if (b.some(c => c.creatorType)) { let roles = new Set(b.map(c => c.creatorType)); a = a.filter(c => roles.has(this._role(c))); }
-            return sig(a) === sig(b) && !a.some(c => T.isShouting(`${c.firstName} ${c.lastName} ${c.lastName}`));
+            // Other roles are left alone, so they don't count as a difference.
+            let roles = new Set(b.map(c => this._role(c)));
+            a = a.filter(c => roles.has(this._role(c)));
+            return a.length === b.length && a.every((c, i) => this._sameCreator(c, b[i])
+                && (c.fieldMode === 1 || !T.isShouting(`${c.firstName} ${c.lastName} ${c.lastName}`)));
         }
         if (a === b) return true;
         if (field === "title") a = MF.Language.split(a).plain;      // a translation in brackets is ours
@@ -644,7 +696,18 @@ MF.Engine = {
         let da = T.parseDate(a), db = T.parseDate(b);
         if (/date/i.test(field) && da && db) return da.startsWith(db);      // already as precise
         if (field === "DOI") return a.toLowerCase() === b.toLowerCase();
-        return T.squash(a) === T.squash(b) && !(field === "title" && T.isShouting(a) && !T.isShouting(b)) && T.tidy(T.decodeEntities(a)) === a;
+        return T.squash(a) === T.squash(b) && !(field === "title" && MF.Language.isAllCapsTitle(a) && !MF.Language.isAllCapsTitle(b)) && T.tidy(T.decodeEntities(a)) === a;
+    },
+
+    _sameCreator(a, b) {
+        const T = MF.Text;
+        if (this._role(a) !== this._role(b) || Number(a.fieldMode || 0) !== Number(b.fieldMode || 0)) return false;
+        let name = value => T.tidy(value).normalize("NFC").replace(/[’‘]/g, "'").toLowerCase();
+        if (name(a.lastName) !== name(b.lastName)) return false;
+        let first = name(a.firstName).match(/\p{L}[\p{L}\p{M}]*/gu) || [];
+        let second = name(b.firstName).match(/\p{L}[\p{L}\p{M}]*/gu) || [];
+        return first.length === second.length && first.every((word, i) =>
+            word === second[i] || (Math.min(word.length, second[i].length) === 1 && word[0] === second[i][0]));
     },
 
     display(field, value) {
@@ -668,20 +731,30 @@ MF.Engine = {
         });
     },
 
-    _creatorName(c) { return c.firstName ? `${c.lastName}, ${c.firstName}` : c.lastName; },
+    _creatorName(c) {
+        if (c.fieldMode === 1) return /[",;()]|\s/.test(c.lastName) ? JSON.stringify(c.lastName) : c.lastName;
+        return `${c.lastName}, ${c.firstName || ""}`.trimEnd();
+    },
 
     parseCreators(text, type, before = []) {
         const T = MF.Text, primary = this._primaryCreator(type);
         let lines = this.creatorLines(before);
-        return String(text).split(/[\n;]+/).map(T.tidy).filter(Boolean).map((line) => {
+        return String(text).split(/\r?\n/).map(T.tidy).filter(Boolean).map((line) => {
             let same = lines.indexOf(line);
-            if (same >= 0) { let c = before[same]; return { firstName: c.firstName || "", lastName: c.lastName, creatorType: this._role(c), ...(c.fieldMode === 1 || !c.firstName ? { fieldMode: 1 } : {}) }; }
+            if (same >= 0) { let c = before[same]; return { firstName: c.firstName || "", lastName: c.lastName, creatorType: this._role(c), ...(c.fieldMode === 1 ? { fieldMode: 1 } : {}) }; }
             let creatorType = primary, m = line.match(/^(.*\S)\s*\((\w+)\)$/);
             if (m && Zotero.CreatorTypes.getID(m[2])) { line = m[1]; creatorType = m[2]; }
-            if (line.includes(",")) {
-                let [last, ...first] = line.split(",");
-                first = T.tidy(first.join(","));
-                return first ? { firstName: first, lastName: T.tidy(last), creatorType } : { firstName: "", lastName: T.tidy(last), fieldMode: 1, creatorType };
+            if (line.startsWith('"')) {
+                try {
+                    let name = JSON.parse(line);
+                    if (typeof name === "string") return { firstName: "", lastName: T.tidy(name), fieldMode: 1, creatorType };
+                }
+                catch (e) {}
+            }
+            let comma = line.lastIndexOf(",");
+            if (comma >= 0) {
+                let lastName = T.tidy(line.slice(0, comma)), firstName = T.tidy(line.slice(comma + 1));
+                return { firstName, lastName, creatorType };
             }
             let words = line.split(" ");
             let organisation = words.length === 1 || words.length > 5
@@ -691,7 +764,7 @@ MF.Engine = {
             let at = words.length - 1;
             while (at > 1 && /^(van|von|der|den|de|di|da|del|della|la|le|ten|ter|af|zu|bin|ibn|al|el|dos|du)$/i.test(words[at - 1])) at--;
             return { firstName: words.slice(0, at).join(" "), lastName: words.slice(at).join(" "), creatorType };
-        });
+        }).filter(c => c.lastName);
     },
 
     // ── Applying ─────────────────────────────────────────────
@@ -764,9 +837,21 @@ MF.Engine = {
             if (field === "creators") {
                 // Replace the roles we have names for and keep the others
                 let next = this._validCreators(value, typeName);
-                let roles = new Set(next.map(c => c.creatorType));
-                let keep = target.getCreators().filter(c => !roles.has(Zotero.CreatorTypes.getName(c.creatorTypeID)));
-                target.setCreators([...next, ...keep]);
+                let groups = new Map();
+                for (let c of next) {
+                    if (!groups.has(c.creatorType)) groups.set(c.creatorType, []);
+                    groups.get(c.creatorType).push(c);
+                }
+                let merged = [];
+                let existing = target.getCreators();
+                let last = new Map(existing.map((c, i) => [this._role(c), i]));
+                for (let [i, c] of existing.entries()) {
+                    let group = groups.get(this._role(c));
+                    if (!group) merged.push(c);
+                    else if (i === last.get(this._role(c))) merged.push(...group.splice(0));
+                    else if (group.length) merged.push(group.shift());
+                }
+                target.setCreators([...merged, ...Array.from(groups.values()).flat()]);
                 continue;
             }
             let real = MF.Fields.resolve(typeName, field);

@@ -7,6 +7,7 @@ var SettingsPanel = {
         this.first = first;
         this.provider = MF.LLM.provider || "";
         this.apple = await MF.Apple.probe(true);
+        await App.refreshOCR();
         if (!this.provider) this.provider = this.apple.available ? "apple" : "openrouter";
         this.draw();
         if (!dialog.open) dialog.showModal();
@@ -92,6 +93,8 @@ var SettingsPanel = {
             f[key] = h("select", null, Object.entries(options).map(([v, t]) => h("option", { value: v, selected: MF.Prefs.get(key) === v }, t)));
             return h("label.field", null, h("span", null, label), h("div", null, f[key]), note && h("small", null, note));
         };
+        f.tesseractPath = h("input", { value: MF.Prefs.get("tesseractPath"), spellcheck: "false", placeholder: "Detect installed executable" });
+        f.tesseractLanguages = h("input", { value: MF.Prefs.get("tesseractLanguages"), spellcheck: "false", placeholder: "eng" });
         f.contactEmail = h("input", { value: MF.Prefs.get("contactEmail"), type: "email", placeholder: "Optional" });
         let hidden = h("div.inline"), count = Object.keys(MF.State._data?.dismissed || {}).length;
         if (count) hidden.append(`${count} hidden ${count === 1 ? "item" : "items"}`, h("button", { onclick: async (e) => {
@@ -102,8 +105,15 @@ var SettingsPanel = {
             check("translateTitles", "Add an English translation in brackets", "For titles in other languages, when an item is checked. Needs a model."),
             h("h3", { style: "margin-top:20px" }, "Reading"),
             check("lookups", "Look items up in registries", "Sends identifiers and titles to services such as Crossref, as Add by Identifier does. May open the web page a PDF came from."),
-            choose("images", "Send page images to the model", { scans: "Only for scans with no readable text", always: "Always", never: "Never" }, "Costs more. On a Mac, scans are read on-device first, so images are rarely needed."),
+            choose("images", "Send page images to the model", { scans: "Only for scans with no readable text", always: "Always", never: "Never" }, "With local OCR available, scanned pages are converted to text first. Images require an image-capable model."),
             choose("promptStyle", "Questions", { auto: "Match the model", simple: "Simple, for small models", full: "All at once, for large models" }, "Simple asks for a few fields at a time and leaves less reliable answers unticked. Only models asked all at once can suggest another item type."),
+            h("h3", { style: "margin-top:20px" }, "Local OCR"),
+            h("p", null, App.ocrStatus?.name ? `OCR: ${App.ocrStatus.name}` : "OCR: Unavailable"),
+            h("p", null, "Apple Vision is bundled for Apple silicon with macOS 26 or later. Tesseract works on Windows, Linux and macOS with a separate installation."),
+            h("label.field", null, h("span", null, "Tesseract executable"), f.tesseractPath,
+                h("small", null, "Enter the full path to use Tesseract explicitly. Leave blank to prefer Apple Vision where available, then look for Tesseract.")),
+            h("label.field", null, h("span", null, "Tesseract languages"), f.tesseractLanguages,
+                h("small", null, "Use installed language codes joined with +, such as eng+fra.")),
             h("label.field", null, h("span", null, "Contact email for Crossref"), f.contactEmail, h("small", null, "Crossref gives faster service to people who identify themselves. Sent only to Crossref.")),
             hidden);
     },
@@ -119,13 +129,17 @@ var SettingsPanel = {
 
     async save() {
         try {
+            let languages = this.general_?.tesseractLanguages?.value.trim();
+            if (!this.first && languages && !/^[a-z0-9_]+(?:\+[a-z0-9_]+)*$/i.test(languages)) {
+                throw new Error("Enter Tesseract language codes joined with +, such as eng+fra");
+            }
             await this.saveKeyAndURL();
             if (this.fields.model) MF.Prefs.set("model." + this.provider, this.fields.model.value.trim());
             if (this.fields.deny) MF.Prefs.set("denyDataCollection", this.fields.deny.checked);
             MF.Prefs.set("provider", this.provider);
             if (!this.first) for (let [k, el] of Object.entries(this.general_)) MF.Prefs.set(k, el.type === "checkbox" ? el.checked : el.value.trim());
             $("settings").close();
-            await App.drawModel();
+            await Promise.all([App.drawModel(), App.refreshOCR()]);
             let ready = await MF.LLM.ready();
             App.toast(ready.ok || this.provider === "none" ? "Saved" : "Saved, but not ready: " + ready.reason);
         }

@@ -29,6 +29,11 @@ MF.Language = {
         return this._names().map.get(s) || null;
     },
 
+    name(value) {
+        let code = this.code(value);
+        return code ? this._names().english.of(code) : value;
+    },
+
     _names() {
         if (this._cache) return this._cache;
         const CODES = "af am ar as az be bg bn bo br bs ca cs cy da de el en eo es et eu fa fi fo fr fy ga gd gl gu ha he hi hr hu hy id ig is it ja ka kk kl km kn ko ku ky la lb lo lt lv mg mi mk ml mn mr ms mt my nb ne nl nn no or pa pl ps pt rm ro ru rw sa sd se si sk sl so sq sr sv sw ta te tg th ti tk tr tt uk ur uz vi wo xh yi yo zh zu".split(" ");
@@ -38,7 +43,7 @@ MF.Language = {
             try { map.set(new Intl.DisplayNames([code], { type: "language" }).of(code).toLowerCase(), code); } catch (e) {}
         }
         for (let [name, code] of [["mandarin", "zh"], ["castilian", "es"], ["flemish", "nl"], ["farsi", "fa"], ["norwegian", "no"]]) map.set(name, code);
-        return this._cache = { map, codes: new Set(CODES) };
+        return this._cache = { map, codes: new Set(CODES), english };
     },
 
     // Is this title in English? Titles are short, so the words that only English
@@ -60,8 +65,27 @@ MF.Language = {
         return m ? { plain: m[1], translation: m[2] } : { plain: MF.Text.tidy(title), translation: "" };
     },
 
+    isAllCapsTitle(title) {
+        let words = title.match(/\p{Lu}+/gu) || [];
+        return words.length > 1 && words.some(word => word.length > 3) && !/\p{Ll}/u.test(title);
+    },
+
+    // All-capital source text loses the distinction between words and acronyms.
+    lowerAllCaps(title, locale) {
+        return title.replace(/\p{Lu}+/gu, word =>
+            /^(AI|API|DNA|EU|GDP|ISBN|NATO|OCR|OECD|PDF|RNA|UK|UN|UNESCO|URL|USA)$/.test(word) ? word : word.toLocaleLowerCase(locale));
+    },
+
+    sentenceStart(title, locale) {
+        return title.replace(/\p{L}/u, letter => letter.toLocaleUpperCase(locale));
+    },
+
     // Put an English title into the chosen case
     recase(title, style) {
+        if (style !== "keep" && this.isAllCapsTitle(title)) {
+            title = this.sentenceStart(this.lowerAllCaps(title, "en"), "en");
+            if (style === "sentence") return title;
+        }
         if (style === "title") {
             // Zotero's rule leaves words that already have a capital, so lower the
             // small ones too: "The Spread Of News" → "The Spread of News"
